@@ -1342,3 +1342,49 @@ fn tree_bytes(root: &std::path::Path) -> std::collections::BTreeMap<std::path::P
     visit(root, root, &mut out);
     out
 }
+#[test]
+fn game_output_in_a_mounted_folder_keeps_the_setup_usable() {
+    // Deadlock 27071638 used the first Game mount as its write path, so a
+    // modded launch left console.log and rpt/ inside the generation.
+    for variant in ["kept", "deleted", "stock gameinfo"] {
+        let (f, mut s) = setup();
+        apply(&mut s, &f, "default", "1", "apply");
+        let d = Store::open(&f.data).unwrap().document().unwrap();
+        let shard = f.game.join("game/citadel/deadlock_native").join(d["applied"]["generation"].as_str().unwrap()).join("shard01");
+        fs::write(shard.join("console.log"), "log").unwrap();
+        fs::create_dir_all(shard.join("rpt/2026_12_04")).unwrap();
+        fs::write(shard.join("rpt/2026_12_04/report.txt"), "crash").unwrap();
+        match variant {
+            "deleted" => {fs::remove_file(shard.join("console.log")).unwrap();fs::remove_dir_all(shard.join("rpt")).unwrap();}
+            "stock gameinfo" => fs::write(f.game.join("game/citadel/gameinfo.gi"), BEFORE).unwrap(),
+            _ => {}
+        }
+        let r = s.dispatch("native.snapshot", &f.params()).unwrap();
+        assert_eq!(r["recoveryRequired"], false, "{variant}");
+        for n in 2..5 {
+            let rev = s.dispatch("native.snapshot", &f.params()).unwrap()["revision"].as_str().unwrap().to_owned();
+            apply(&mut s, &f, "default", &rev, &format!("apply{n}"));
+        }
+        let r = s.dispatch("native.snapshot", &f.params()).unwrap();
+        assert_eq!(r["recoveryRequired"], false, "{variant}");
+        assert!(Store::open(&f.data).unwrap().journals().unwrap().is_empty());
+        // Retirement never deletes game output; that generation is kept.
+        if variant != "deleted" {assert_eq!(fs::read(shard.join("rpt/2026_12_04/report.txt")).unwrap(), b"crash");}
+    }
+}
+#[test]
+fn other_extra_entries_in_a_mounted_folder_still_need_review() {
+    for extra in ["extra.vpk", "console.log link", "rpt link"] {
+        let (f, mut s) = setup();
+        apply(&mut s, &f, "default", "1", "apply");
+        let d = Store::open(&f.data).unwrap().document().unwrap();
+        let shard = f.game.join("game/citadel/deadlock_native").join(d["applied"]["generation"].as_str().unwrap()).join("shard01");
+        match extra {
+            "extra.vpk" => fs::write(shard.join("extra.vpk"), "x").unwrap(),
+            "console.log link" => std::os::unix::fs::symlink(&f.source, shard.join("console.log")).unwrap(),
+            _ => {fs::create_dir(shard.join("rpt")).unwrap();std::os::unix::fs::symlink(&f.source, shard.join("rpt/link")).unwrap();}
+        }
+        let r = s.dispatch("native.snapshot", &f.params()).unwrap();
+        assert_eq!(r["recoveryRequired"], true, "{extra}");
+    }
+}

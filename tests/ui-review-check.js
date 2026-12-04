@@ -30,6 +30,29 @@ assert.equal(health.label('partlyFixed'), 'Partly fixed');
 assert.equal(health.symptoms(['cameraAim', 'crashRisk']), 'Camera and aim, Model data issues');
 console.log('PASS mod health labels and symptom names');
 
+const updateText = loadQmlScript('UpdateText.js');
+const t0 = 1_700_000_000;
+for (const [seconds, expected] of [[5, 'just now'], [60, '1 minute ago'], [300, '5 minutes ago'], [3600, '1 hour ago'],
+        [2 * 3600, '2 hours ago'], [30 * 3600, 'yesterday'], [4 * 86400, '4 days ago'], [45 * 86400, '1 month ago'],
+        [200 * 86400, '6 months ago'], [800 * 86400, '2 years ago']]) {
+    assert.equal(updateText.age(t0 - seconds, t0), expected, `age ${seconds}s`);
+}
+assert.equal(updateText.age(t0 + 90, t0), 'just now', 'a clock a little ahead is not a negative age');
+assert.equal(updateText.checkedLabel(t0 - 7200, t0), 'Checked 2 hours ago');
+for (const never of [undefined, null, '', 0]) assert.equal(updateText.checkedLabel(never, t0), '', `unknown check time ${never}`);
+// The Updates chip shows a number only when a finished check found updates.
+assert.equal(updateText.chipCount(t0, 3), 3);
+assert.equal(updateText.chipCount(t0, 0), -1, 'no count at zero');
+assert.equal(updateText.chipCount(undefined, 3), -1, 'no count while the state is unknown');
+assert.equal(updateText.chipCount(null, 0), -1);
+const added = '2026-11-12T10:00:00Z', addedSeconds = Date.parse(added) / 1000;
+assert.equal(updateText.newerUpload(addedSeconds + 86400, added), true);
+assert.equal(updateText.newerUpload(addedSeconds, added), false, 'same moment is not newer');
+assert.equal(updateText.newerUpload(addedSeconds - 86400, added), false);
+for (const unknown of [undefined, null, 0, '']) assert.equal(updateText.newerUpload(unknown, added), false, `unknown page date ${unknown}`);
+for (const unknown of [undefined, null, '', 'not a date']) assert.equal(updateText.newerUpload(addedSeconds + 86400, unknown), false, `unknown added date ${unknown}`);
+console.log('PASS update wording: relative age, checked label, chip count and newer upload');
+
 const home = loadQmlScript('HomeState.js');
 const homeBase = {
     gamePath: '/game', detectedGamePath: '', pendingStatus: 'current',

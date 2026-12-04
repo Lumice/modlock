@@ -768,7 +768,7 @@ void CatalogController::transition(Context next,bool push){
     m_contentReady=false;m_context=std::move(next);++m_generation;m_selectedFavorite.reset();m_selectedReconcileRevision.clear();m_detail.clear();m_resource.clear();m_resourceKind.clear();m_model->replace({},{});m_provenance.clear();m_currentPage.reset();m_adjacent.reset();m_total="0";setError({});m_autoAttempted=false;m_readNeeded=true;
     if(m_active&&m_phase=="ready"){m_readNeeded=false;readCurrent();}else session();emit changed();
 }
-void CatalogController::query(CatalogQuery q){Context c=m_context;c.route="browse";c.query=std::move(q);c.page=c.query.page;c.scroll=0;c.selected.clear();c.focus="search";transition(c,false);}
+void CatalogController::query(CatalogQuery q){Context c=m_context;c.route="browse";c.query=std::move(q);if(c.query.author.isEmpty())c.authorReturn.reset();c.page=c.query.page;c.scroll=0;c.selected.clear();c.focus="search";transition(c,false);}
 void CatalogController::browse(){
     if(m_context.route!="browse"){
         Context listing;
@@ -783,10 +783,23 @@ void CatalogController::browse(){
     }
     setActive(true);
 }
+void CatalogController::clearLibraryReturn(){if(!m_returnLibrary&&m_libraryReturnDepth==0)return;m_returnLibrary=false;m_libraryReturnDepth=0;emit changed();}
 void CatalogController::updateQuery(const QVariantMap &v){
     auto q=m_context.query;
     if(v.contains("kind")){const auto kind=v.value("kind").toString();if(!QStringList{"mod","sound","wip","maps","collections"}.contains(kind))return;q.type=kind=="maps"?"mod":kind;q.map=kind=="maps"?std::optional<bool>(true):std::nullopt;q.audio=kind=="sound"?std::optional<bool>(true):std::nullopt;q.categories.clear();q.heroes.clear();}
-    if(v.contains("search"))q.search=v.value("search").toString();if(v.contains("authorRemoteId"))q.author=v.value("authorRemoteId").toString();if(v.contains("categories"))q.categories=v.value("categories").toStringList();if(v.contains("heroes"))q.heroes=v.value("heroes").toStringList();if(v.contains("sort"))q.sort=v.value("sort").toString();
+    if(v.contains("search"))q.search=v.value("search").toString();if(v.contains("authorRemoteId"))q.author=v.value("authorRemoteId").toString();
+    // "More by author" lists every type, which the type control cannot show. Clearing the author returns to the
+    // listing the player came from, or to Mods without works in progress. A type picked meanwhile is kept, but the
+    // works-in-progress state from before "More by author" always comes back.
+    if(!m_context.query.author.isEmpty()&&q.author.isEmpty()){
+        const auto back=m_context.authorReturn;
+        if(q.type.isEmpty()){
+            q.type=back&&!back->type.isEmpty()&&back->type!="collections"?back->type:"mod";
+            q.map=back?back->map:std::nullopt;q.audio=back?back->audio:std::nullopt;q.includeWips=false;
+        }
+        if(back)q.includeWips=back->includeWips;
+    }
+    if(v.contains("categories"))q.categories=v.value("categories").toStringList();if(v.contains("heroes"))q.heroes=v.value("heroes").toStringList();if(v.contains("sort"))q.sort=v.value("sort").toString();
     if(v.contains("excludeFilters"))q.exclude=v.value("excludeFilters").toBool();q.hideNsfw=m_hideNsfw;if(v.contains("nsfwOnly"))q.nsfwOnly=v.value("nsfwOnly").toBool();if(q.hideNsfw)q.nsfwOnly=false;
     if(v.contains("hideObsolete"))q.hideObsolete=v.value("hideObsolete").toBool();if(v.contains("favoritesOnly"))q.favoritesOnly=v.value("favoritesOnly").toBool();if(v.contains("includeWips"))q.includeWips=v.value("includeWips").toBool();
     for(auto name:{"updatedAfter","addedAfter","addedBefore"})if(v.contains(name)){const auto val=v.value(name);std::optional<qint64> t;if(!val.isNull()&&val.isValid()&&!val.toString().isEmpty()){auto date=QDateTime::fromString(val.toString(),Qt::ISODate);if(val.toString().size()==10){const auto day=QDate::fromString(val.toString(),Qt::ISODate);date=QDateTime(day,QTime(0,0),QTimeZone::UTC);}if(!date.isValid()){setError(tr("Enter an ISO date such as 2026-10-28."));emit changed();return;}t=date.toSecsSinceEpoch();}if(QString(name)=="updatedAfter")q.updatedAfter=t;else if(QString(name)=="addedAfter")q.addedAfter=t;else q.addedBefore=t;}
@@ -806,7 +819,7 @@ void CatalogController::openSubmission(const QVariantMap &value,bool fromLibrary
         Context c=m_context;c.route="submission";c.submission=*key;c.selected=key->identity();c.focus="back";c.scroll=0;c.page=0;transition(c,false);setActive(true);emit remoteRequested();}else {setActive(true);openSubmission(*key);}}
 void CatalogController::openCollection(const QString &id){bool ok=false;const auto n=id.toULongLong(&ok);if(!ok||!n||QString::number(n)!=id)return;Context c=m_context;c.route="collection";c.collection=id;c.page=0;c.selected="collection:"+id;c.focus="back";c.scroll=0;transition(c,true);emit remoteRequested();}
 void CatalogController::openItem(const QString &identity){const auto item=m_model->item(identity);if(item.isEmpty())return;m_context.selected=identity;m_context.focus="results";if(item.value("collection").toBool())openCollection(item.value("metadata").toMap().value("header").toMap().value("collectionId").toString());else if(item.value("state")=="ready"||item.value("state")=="missing")openSubmission(item.value("submission").toMap());}
-void CatalogController::author(const QString &id){bool ok=false;const auto n=id.toULongLong(&ok);if(!ok||!n||QString::number(n)!=id)return;Context c;c.query=m_context.query;c.query.type="";c.query.includeWips=true;c.query.map.reset();c.query.audio.reset();c.query.author=id;c.query.search.clear();c.query.categories.clear();c.query.heroes.clear();c.query.page=0;c.focus="results";transition(c,true);emit remoteRequested();}
+void CatalogController::author(const QString &id){bool ok=false;const auto n=id.toULongLong(&ok);if(!ok||!n||QString::number(n)!=id)return;Context c;c.query=m_context.query;c.authorReturn=AuthorReturn{m_context.query.type,m_context.query.includeWips,m_context.query.map,m_context.query.audio};c.query.type="";c.query.includeWips=true;c.query.map.reset();c.query.audio.reset();c.query.author=id;c.query.search.clear();c.query.categories.clear();c.query.heroes.clear();c.query.page=0;c.focus="results";transition(c,true);emit remoteRequested();}
 void CatalogController::findAuthors(const QString &search){if(m_context.query.type=="collections")return;for(auto &r:m_receipts)if(current(r)&&r.identity.kind=="authors")r.obsolete=true;m_authors.clear();auto args=m_context.query.scope();args.insert("search",search);args.insert("hideNsfw",m_context.query.hideNsfw);if(!CatalogData::operation("authors",args))setError(tr("Author search is limited to 512 UTF-8 bytes."));else begin("authors",args);emit changed();}
 void CatalogController::back(){
     if(m_returnLibrary&&m_history.size()<=m_libraryReturnDepth){

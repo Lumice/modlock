@@ -333,6 +333,7 @@ impl Store {
             }
         }
         if doc["applied"]["manifest"].has_key("repairs") && crate::health::build(Path::new(doc["gamePath"].as_str().unwrap_or(""))) .map(JsonValue::from).unwrap_or(JsonValue::Null)!=doc["applied"]["manifest"]["repairs"]["gameBuild"] {result["pendingChanges"]=true.into();result["pendingStatus"]="pending".into();result["pendingReason"]="gameBuildChanged".into();}
+        if doc["applied"]["gameinfo"].as_str().is_some_and(|t|!crate::gameinfo::search_paths_current(t).unwrap_or(true)) {result["pendingChanges"]=true.into();result["pendingStatus"]="pending".into();result["pendingReason"]="searchPathsOutdated".into();}
         if lost_applied {
             result["pendingChanges"] = true.into();
             result["pendingStatus"] = "unknown".into();

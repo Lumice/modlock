@@ -54,6 +54,12 @@
 #include <memory>
 #include <stdexcept>
 
+// LibraryModel befriends a class of this name for tests. Here it only sets the health state and emits the model's
+// own single health signal, as checkModHealth() does when it empties the report and marks the check running.
+class ModelCheck {
+public:
+    static void setHealth(LibraryModel *model, const QVariantMap &health) { model->m_health = health; emit model->healthChanged(); }
+};
 namespace {
 void require(bool result, const char *message) {
     if (!result) throw std::runtime_error(message);
@@ -142,7 +148,7 @@ void click(QObject *root, const char *name) {
 }
 void realClick(QQuickWindow *window,const char *name) {
     auto *item=qobject_cast<QQuickItem*>(named(window,name));
-    require(item && item->isEnabled() && item->isVisible(),"real click requires an enabled visible Item");
+    require(item && item->isEnabled() && item->isVisible(),qPrintable(QStringLiteral("real click requires an enabled visible Item: ")+QString::fromUtf8(name)));
     const auto p=item->mapToScene(QPointF(item->width()/2,item->height()/2));
     QMouseEvent press(QEvent::MouseButtonPress,p,p,window->mapToGlobal(p.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
     QMouseEvent release(QEvent::MouseButtonRelease,p,p,window->mapToGlobal(p.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -601,10 +607,47 @@ Column {
         mod: ({id: "m1", title: "Linked Mod", enabled: true, remoteSubmission: {provider: "gamebanana", submissionType: "mod", submissionId: "42"}, linkEligible: false, linkReason: "", installedVpks: [], missingVpks: [],
             update: {status: "unsure", reason: "Version family could not be confirmed."}})
     }
+    component FakeLibrary: QtObject {
+        property bool nativeMode: true
+        property bool busy: false
+        property bool loading: false
+        property bool updatesChecking: true
+        property bool healthChecking: false
+        property bool updatesOffline: false
+        property string updatesError: ""
+        property var lastUpdateCheck: 0
+        property int updateCount: 0
+        property string activeProfileId: "p"
+        property string viewedProfileId: "p"
+        property var profiles: []
+        property int checkCalls: 0
+        property int healthCalls: 0
+        function checkForUpdates() { ++checkCalls; return true }
+        function checkModHealth() { ++healthCalls; return true }
+    }
+    FakeLibrary { id: fakeLibrary; objectName: "fakeLibrary" }
+    FakeLibrary { id: fakeChecks; objectName: "fakeChecks" }
+    UpdateCheckControls { objectName: "checkControls"; width: 400; library: fakeChecks }
+    ModDetails {
+        objectName: "checkingDetails"; width: 330; height: 850; nativeMode: true; readOnly: false
+        library: fakeLibrary
+        mod: ({id: "m3", title: "Checking Mod", enabled: true, remoteSubmission: {provider: "gamebanana", submissionType: "mod", submissionId: "43"}, linkEligible: false, linkReason: "", installedVpks: [], missingVpks: [],
+            update: {}})
+    }
+    ModDetails {
+        objectName: "catalogDetails"; width: 330; height: 850; nativeMode: true; readOnly: false
+        technicalExpanded: true
+        mod: ({id: "m4", title: "[CNS UPDATE] Third Eye", author: "bytenode", sizeBytes: 2306867, hero: "", kind: "HUD", enabled: true,
+            addedAt: "2026-11-12T10:00:00Z", remoteSubmission: {provider: "gamebanana", submissionType: "mod", submissionId: "44"},
+            linkEligible: false, linkReason: "", installedVpks: [], missingVpks: [], update: {},
+            catalog: {title: "[THANKSGIVING UPDATE] Third Eye [ALPHA]", hero: "", category: "HUD", tags: ["HUD", "Alpha"], updatedAt: 1700000100,
+                excerpt: "A custom crosshair-centred HUD that moves the health and ammo counters."}})
+    }
     SettingsPage {
         objectName: "probeSettings"; width: 600; height: 400
         library: probeRoot.appModel
     }
+    FilterChip { objectName: "iconChip"; text: "Filters"; count: 2; icon.source: Theme.icon("sliders") }
 
 })", QUrl());
                 std::unique_ptr<QObject> object(probe.createWithInitialProperties({{QStringLiteral("appModel"), QVariant::fromValue(model)}}));
@@ -615,6 +658,19 @@ Column {
                 auto *chip = object->findChild<QQuickItem *>("testChip");
                 auto *accessibleChip = QAccessible::queryAccessibleInterface(chip);
                 require(accessibleChip && accessibleChip->text(QAccessible::Name) == "On only, 3", "chip accessible count missing");
+                // The count is plain secondary text, and the icon sits 6 px from the label.
+                auto *themeSingleton = qmlEngine(window)->singletonInstance<QObject *>("Deadlock.Native", "Theme");
+                auto *iconChip = object->findChild<QQuickItem *>("iconChip");
+                require(themeSingleton && iconChip, "chip colour probe missing");
+                bool sawCount = false, sawIconLabel = false;
+                for (auto *o : objects(iconChip)) {
+                    if (o->inherits("QQuickText") && o->property("text").toString() == "2") {
+                        sawCount = true;
+                        require(o->property("color").value<QColor>() == themeSingleton->property("secondary").value<QColor>(), "chip count is not in the normal secondary colour");
+                    }
+                    if (o->inherits("QQuickIconLabel")) { sawIconLabel = true; require(o->property("spacing").toInt() == 6, "chip icon touches its label"); }
+                }
+                require(sawCount && sawIconLabel, "chip count or icon label not found");
                 chip->setProperty("count", -1);
                 require(accessibleChip->text(QAccessible::Name) == "On only", "unknown chip count announced");
                 chip->forceActiveFocus(Qt::TabFocusReason);
@@ -719,11 +775,205 @@ Column {
                 auto *statusNote = nativeDetail->findChild<QQuickItem *>("modUpdateStatusNote");
                 require(statusPill && statusPill->isVisible() && statusPill->property("text").toString() == "Version couldn't be confirmed", "unsure status not visible in default panel");
                 require(statusNote && statusNote->isVisible() && statusNote->property("text").toString().contains("Version family"), "unsure reason missing in default panel");
-                auto *checkBtn = nativeDetail->findChild<QQuickItem *>("modCheckUpdatesButton");
+                // The per-mod "Check for updates" button is gone: it checked the whole library.
+                require(!nativeDetail->findChild<QQuickItem *>("modCheckUpdatesButton"), "per-mod Check for updates button is back");
+                auto *checkAgainBtn = nativeDetail->findChild<QQuickItem *>("modCheckAgainButton");
                 auto *optionsBtn = nativeDetail->findChild<QQuickItem *>("filesOptionsButton");
-                require(checkBtn && checkBtn->isVisible(), "Check for updates button missing in main panel");
+                require(checkAgainBtn && !checkAgainBtn->isVisible(), "Check again offered when the version couldn't be confirmed");
                 require(optionsBtn && optionsBtn->isVisible(), "Files and options button missing in main panel");
-                require(!checkBtn->isEnabled() && !optionsBtn->isEnabled(), "actions stayed enabled without remote/options controllers");
+                require(!checkAgainBtn->isEnabled() && !optionsBtn->isEnabled(), "actions stayed enabled without library/options controllers");
+                for (auto *o : objects(nativeDetail)) {
+                    const auto text = o->property("text").toString();
+                    require(!text.contains("Use Check for updates") && !text.contains("Run Check for updates"), "update note sends the player to another button");
+                }
+
+                // The collapsed "Checking for updates…" pill: with no note under it, the pill must still get a width.
+                auto *checkingDetail = object->findChild<QQuickItem *>("checkingDetails");
+                require(checkingDetail, "checkingDetails probe missing");
+                auto *checkingPill = checkingDetail->findChild<QQuickItem *>("modUpdateStatusPill");
+                auto *checkingNote = checkingDetail->findChild<QQuickItem *>("modUpdateStatusNote");
+                require(checkingPill && checkingPill->isVisible() && checkingPill->property("text").toString() == "Checking for updates…",
+                        "checking pill not shown while an update check runs");
+                require(checkingNote && !checkingNote->isVisible(), "checking state should have no note");
+                for (int i = 0; i < 10; ++i) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                require(checkingPill->width() > 40,
+                        qPrintable(QStringLiteral("checking pill collapsed to width %1").arg(checkingPill->width())));
+
+                // Update status line: "Check again" only where asking again can change the answer.
+                auto *againChecking = checkingDetail->findChild<QQuickItem *>("modCheckAgainButton");
+                require(againChecking && !againChecking->isVisible(), "Check again shown while a check is running");
+                auto *fakeLib = object->findChild<QObject *>("fakeLibrary");
+                fakeLib->setProperty("updatesChecking", false);
+                // Never checked: a status line and Check again.
+                require(checkingPill->property("text").toString() == "Not checked yet" && againChecking->isVisible() && againChecking->isEnabled(),
+                        "not-checked state has no status line or Check again");
+                QMetaObject::invokeMethod(againChecking, "clicked");
+                require(fakeLib->property("checkCalls").toInt() == 1 && fakeLib->property("healthCalls").toInt() == 1, "Check again did not run the library check");
+                // Checked and current: status line with the check time, no Check again.
+                fakeLib->setProperty("lastUpdateCheck", QDateTime::currentSecsSinceEpoch() - 2 * 3600);
+                checkingDetail->setProperty("mod", QVariantMap{{"id", "m3"}, {"title", "Checking Mod"}, {"enabled", true},
+                    {"remoteSubmission", QVariantMap{{"provider", "gamebanana"}, {"submissionType", "mod"}, {"submissionId", "43"}}},
+                    {"linkEligible", false}, {"linkReason", ""}, {"installedVpks", QStringList{}}, {"missingVpks", QStringList{}},
+                    {"update", QVariantMap{{"status", "current"}, {"modId", "m3"}}}});
+                require(checkingPill->isVisible() && checkingPill->property("text").toString() == "No update found at last check"
+                        && checkingNote->property("text").toString() == "Checked 2 hours ago" && !againChecking->isVisible(),
+                        qPrintable(QStringLiteral("current state status line wrong: '%1' / '%2'").arg(checkingPill->property("text").toString(), checkingNote->property("text").toString())));
+                // The time in the status line follows the clock while the panel stays open.
+                checkingDetail->setProperty("nowSeconds", double(QDateTime::currentSecsSinceEpoch() + 3 * 3600));
+                require(checkingNote->property("text").toString() == "Checked 5 hours ago", qPrintable("checked time froze: " + checkingNote->property("text").toString()));
+                checkingDetail->setProperty("nowSeconds", double(QDateTime::currentSecsSinceEpoch()));
+                // Could not check: Check again is offered.
+                fakeLib->setProperty("updatesOffline", true);
+                require(checkingPill->property("text").toString() == "Offline" && againChecking->isVisible(), "offline state lacks Check again");
+                fakeLib->setProperty("updatesOffline", false);
+
+                // Routine progress is shown on the Check button, not in a banner.
+                auto *fakeChecks = object->findChild<QObject *>("fakeChecks");
+                auto *checkControlsButton = object->findChild<QQuickItem *>("checkUpdatesButton");
+                require(fakeChecks && checkControlsButton, "update check controls probe missing");
+                require(checkControlsButton->property("text").toString() == "Checking…" && !checkControlsButton->isEnabled(),
+                        "Check button shows no busy state while checking");
+                fakeChecks->setProperty("updatesChecking", false);
+                require(checkControlsButton->property("text").toString() == "Check for updates and fixes" && checkControlsButton->isEnabled(),
+                        "Check button did not return after the check");
+                fakeChecks->setProperty("healthChecking", true);
+                require(checkControlsButton->property("text").toString() == "Checking…" && !checkControlsButton->isEnabled(),
+                        "Check button ignores the fixes check");
+                fakeChecks->setProperty("healthChecking", false);
+                QMetaObject::invokeMethod(checkControlsButton, "clicked");
+                require(fakeChecks->property("checkCalls").toInt() == 1 && fakeChecks->property("healthCalls").toInt() == 1,
+                        "Check button did not check updates and fixes together");
+
+                // The Library panel describes the installed mod from its cached GameBanana page, display only.
+                auto *catalogDetail = object->findChild<QQuickItem *>("catalogDetails");
+                require(catalogDetail, "catalogDetails probe missing");
+                auto catalogChild = [&](const char *name) { return catalogDetail->findChild<QQuickItem *>(name); };
+                require(catalogChild("detailTitle")->property("text").toString() == "[THANKSGIVING UPDATE] Third Eye [ALPHA]", "panel title is not the current GameBanana name");
+                require(catalogChild("detailInstalledName")->isVisible() && catalogChild("detailInstalledName")->property("text").toString() == "Installed as [CNS UPDATE] Third Eye",
+                        "install-time name missing when it differs");
+                require(catalogChild("detailInstalledAs")->isVisible(), "Technical details lack the install-time name");
+                require(catalogChild("detailKind")->isVisible() && catalogChild("detailKind")->property("text").toString() == "HUD" && !catalogChild("detailHero")->isVisible(), "type pill missing or hero shown for a mod without one");
+                QStringList tagTexts;
+                for (auto *o : objects(catalogDetail)) if (o->objectName() == "detailTag") tagTexts.append(o->property("text").toString());
+                require(tagTexts == QStringList{"Alpha"}, "tag pills should skip a tag that repeats the type");
+                // A very long provider tag is capped to the panel width (the label elides).
+                {
+                    QVariantMap longTag = catalogDetail->property("mod").toMap();
+                    QVariantMap longCatalog = longTag["catalog"].toMap(); longCatalog["tags"] = QStringList{QString(200, 'x')}; longTag["catalog"] = longCatalog;
+                    catalogDetail->setProperty("mod", longTag);
+                    for (int i = 0; i < 10; ++i) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    bool found = false;
+                    for (auto *o : objects(catalogDetail)) if (o->objectName() == "detailTag") {
+                        found = true; auto *pill = qobject_cast<QQuickItem *>(o);
+                        require(pill->width() > 0 && pill->width() <= catalogDetail->width(), qPrintable(QStringLiteral("long tag pill is %1 px wide in a %2 px panel").arg(pill->width()).arg(catalogDetail->width())));
+                    }
+                    require(found, "long tag pill missing");
+                    QVariantMap restore = longTag; QVariantMap restoredCatalog = longCatalog; restoredCatalog["tags"] = QStringList{"HUD", "Alpha"}; restore["catalog"] = restoredCatalog;
+                    catalogDetail->setProperty("mod", restore);
+                }
+                const auto catalogMeta = catalogChild("detailMetadata")->property("text").toString();
+                require(catalogMeta.startsWith("bytenode · ") && catalogMeta.contains("Added ") && !catalogMeta.contains("HUD"), qPrintable("catalog metadata line wrong: " + catalogMeta));
+                auto *excerptLabel = catalogChild("detailExcerpt");
+                require(excerptLabel->isVisible() && excerptLabel->property("maximumLineCount").toInt() == 3 && excerptLabel->property("text").toString().startsWith("A custom crosshair"), "description excerpt missing");
+                require(catalogChild("modPageButton")->property("text").toString() == "Open mod page", "Open mod page action missing");
+                // Same name: no second line. No cached page: install-time data as before.
+                QVariantMap sameName = catalogDetail->property("mod").toMap();
+                QVariantMap sameCatalog = sameName["catalog"].toMap(); sameCatalog["title"] = "[CNS UPDATE] Third Eye"; sameName["catalog"] = sameCatalog;
+                catalogDetail->setProperty("mod", sameName);
+                require(!catalogChild("detailInstalledName")->isVisible() && !catalogChild("detailInstalledAs")->isVisible(), "install-time name shown when it matches");
+                QVariantMap noCache = sameName; noCache.remove("catalog");
+                catalogDetail->setProperty("mod", noCache);
+                require(catalogChild("detailTitle")->property("text").toString() == "[CNS UPDATE] Third Eye" && !catalogChild("detailExcerpt")->isVisible() && !catalogChild("detailKind")->isVisible()
+                        && catalogChild("detailMetadata")->property("text").toString().contains("HUD"), "mod without a cached page lost its install-time data");
+
+                // A newer upload on a page the mod isn't tracked against is a hint, never "Update available".
+                {
+                    const auto nowSeconds = QDateTime::currentSecsSinceEpoch();
+                    QVariantMap hinted = sameName;
+                    hinted["addedAt"] = QDateTime::fromSecsSinceEpoch(nowSeconds - 20 * 86400, Qt::UTC).toString(Qt::ISODate);
+                    QVariantMap hintCatalog = hinted["catalog"].toMap(); hintCatalog["updatedAt"] = qint64(nowSeconds - 4 * 86400); hinted["catalog"] = hintCatalog;
+                    auto *hint = catalogChild("modNewerUploadHint");
+                    auto *linkAction = catalogChild("newerUploadLinkButton");
+                    auto show = [&](QVariantMap mod) { catalogDetail->setProperty("mod", mod); };
+                    show(hinted);   // tracked for updates already: no hint
+                    require(!hint->isVisible(), "hint shown for a mod that is tracked for updates");
+                    hinted["linkEligible"] = true; show(hinted);
+                    require(hint->isVisible() && hint->property("text").toString() == "Updated on GameBanana 4 days ago, after you added this copy."
+                            && !hint->property("text").toString().contains("Update available"), qPrintable("newer-upload hint wording wrong: " + hint->property("text").toString()));
+                    require(catalogChild("newerUploadChangesButton")->isVisible() && linkAction->isVisible(), "hint lacks See changes or the link action");
+                    hinted["linkEligible"] = false; hinted["linkReason"] = "Local archive without provenance."; show(hinted);
+                    require(hint->isVisible() && !linkAction->isVisible(), "link action offered for a mod that cannot be linked");
+                    // The update check has a result for the row: its own status line speaks, the hint stays out.
+                    for (const auto &covered : {QVariantMap{{"status", "current"}, {"modId", "m4"}}, QVariantMap{{"status", "available"}, {"modId", "m4"}},
+                                                QVariantMap{{"status", "unsure"}, {"modId", "m4"}}, QVariantMap{{"versionUnknown", true}}}) {
+                        QVariantMap withResult = hinted; withResult["update"] = covered; show(withResult);
+                        require(!hint->isVisible(), qPrintable("hint shown beside an update result: " + QString::fromUtf8(QJsonDocument::fromVariant(covered).toJson(QJsonDocument::Compact))));
+                    }
+                    show(hinted);
+                    QVariantMap olderPage = hinted; olderPage["linkEligible"] = true;
+                    QVariantMap olderCatalog = olderPage["catalog"].toMap(); olderCatalog["updatedAt"] = qint64(nowSeconds - 40 * 86400); olderPage["catalog"] = olderCatalog; show(olderPage);
+                    require(!hint->isVisible(), "hint shown although the page is older than this copy");
+                    // The latest file upload date wins when the page knows it; the page's own date is only the fallback.
+                    QVariantMap pageEditOnly = hinted; pageEditOnly["linkEligible"] = true;
+                    QVariantMap editCatalog = pageEditOnly["catalog"].toMap();
+                    editCatalog["updatedAt"] = qint64(nowSeconds - 4 * 86400); editCatalog["filesUpdatedAt"] = qint64(nowSeconds - 40 * 86400);
+                    pageEditOnly["catalog"] = editCatalog; show(pageEditOnly);
+                    require(!hint->isVisible(), "hint shown for a page edit that is older than this copy's files");
+                    editCatalog["filesUpdatedAt"] = qint64(nowSeconds - 2 * 86400); pageEditOnly["catalog"] = editCatalog; show(pageEditOnly);
+                    require(hint->isVisible() && hint->property("text").toString() == "Updated on GameBanana 2 days ago, after you added this copy.",
+                            qPrintable("hint ignores the file upload date: " + hint->property("text").toString()));
+                    QVariantMap noPage = hinted; noPage["linkEligible"] = true; noPage.remove("catalog"); show(noPage);
+                    require(!hint->isVisible(), "hint shown without a cached page");
+                }
+
+                // Header status: when it last checked, and a short confirmation after a manual check that found nothing.
+                auto *checkedLabel = object->findChild<QQuickItem *>("updateCheckedLabel");
+                require(checkedLabel, "Checked label missing");
+                require(!checkedLabel->isVisible(), "Checked label shown before any check finished");
+                fakeChecks->setProperty("lastUpdateCheck", QDateTime::currentSecsSinceEpoch() - 2 * 3600);
+                require(checkedLabel->isVisible() && checkedLabel->property("text").toString() == "Checked 2 hours ago", "Checked time missing");
+                fakeChecks->setProperty("checkCalls", 0);
+                // One manual check: click, run, and (when it finishes) record a newer check time.
+                auto manualCheck = [&](bool finishes) {
+                    QMetaObject::invokeMethod(checkControlsButton, "clicked");
+                    fakeChecks->setProperty("updatesChecking", true);
+                    if (finishes) fakeChecks->setProperty("lastUpdateCheck", fakeChecks->property("lastUpdateCheck").toLongLong() + 10);
+                    fakeChecks->setProperty("updatesChecking", false);
+                };
+                QMetaObject::invokeMethod(checkControlsButton, "clicked");
+                fakeChecks->setProperty("updatesChecking", true);
+                require(!checkedLabel->isVisible(), "Checked label shown during a check");
+                fakeChecks->setProperty("lastUpdateCheck", fakeChecks->property("lastUpdateCheck").toLongLong() + 10);
+                fakeChecks->setProperty("updatesChecking", false);
+                require(checkedLabel->property("text").toString() == "No updates found", "no confirmation after a manual check that found nothing");
+                // In a compact (narrow) header the button is an icon and the short status text stays visible.
+                auto *compactControls = object->findChild<QObject *>("checkControls");
+                compactControls->setProperty("compact", true);
+                require(checkControlsButton->property("display").toInt() == 0 /* IconOnly */ && checkControlsButton->property("text").toString() == "Check for updates and fixes",
+                        "compact Check button is not icon-only or lost its name");
+                require(checkedLabel->isVisible() && checkedLabel->property("text").toString() == "No updates found", "status text hidden in a compact header");
+                fakeChecks->setProperty("updatesChecking", true);
+                require(checkedLabel->isVisible() && checkedLabel->property("text").toString() == "Checking…", "compact header shows no progress while checking");
+                fakeChecks->setProperty("updatesChecking", false);
+                compactControls->setProperty("compact", false);
+                require(checkControlsButton->property("display").toInt() != 0, "full header lost the button text");
+                require(checkedLabel->isVisible() && !checkedLabel->property("elide").isNull(), "status label missing after leaving the compact header");
+                // An automatic check (no click) shows only the time.
+                object->findChild<QObject *>("checkControls")->setProperty("confirmUpToDate", false);
+                fakeChecks->setProperty("updatesChecking", true);
+                fakeChecks->setProperty("lastUpdateCheck", fakeChecks->property("lastUpdateCheck").toLongLong() + 10);
+                fakeChecks->setProperty("updatesChecking", false);
+                require(checkedLabel->property("text").toString().startsWith("Checked"), "automatic check confirmed as if manual");
+                // An aborted manual check never moves the check time: nothing is confirmed.
+                manualCheck(false);
+                require(checkedLabel->property("text").toString().startsWith("Checked"), "aborted check was confirmed");
+                // A manual check that finds updates or fails is not confirmed.
+                for (const char *what : {"updateCount", "updatesOffline"}) {
+                    fakeChecks->setProperty(what, what[6] == 'C' ? QVariant(2) : QVariant(true));
+                    manualCheck(true);
+                    require(checkedLabel->property("text").toString() != "No updates found", "confirmed a check that did not come back clean");
+                    fakeChecks->setProperty(what, what[6] == 'C' ? QVariant(0) : QVariant(false));
+                }
 
                 // Toggling nativeMode or changing mod selection never opens any popup.
                 nativeDetail->setProperty("nativeMode", false);
@@ -758,6 +1008,12 @@ Column {
                 QMetaObject::invokeMethod(hideTechBtn, "clicked");
                 require(!nativeDetail->property("technicalExpanded").toBool() && !techPanel->isVisible(), "Hide button did not collapse technical details");
 
+                // Put the probe where Check again is shown, so the switch to an unlinked mod below can really hide it.
+                QVariantMap neverChecked = nativeDetail->property("mod").toMap();
+                neverChecked["update"] = QVariantMap{};
+                nativeDetail->setProperty("mod", neverChecked);
+                require(statusPill->property("text").toString() == "Not checked yet" && checkAgainBtn->isVisible(), "Check again missing for a linked mod that was never checked");
+
                 QMetaObject::invokeMethod(actionsBtn, "clicked");
                 require(waitUntil([&] { return actionsMenu->property("opened").toBool(); }), "menu failed to reopen before selection change");
                 QVariantMap unlinkedMod;
@@ -770,7 +1026,7 @@ Column {
                 nativeDetail->setProperty("mod", unlinkedMod);
                 require(waitUntil([&] { return !actionsMenu->property("visible").toBool(); }) && countVisiblePopups() == 0, "selection change left modActionsMenu open");
                 require(statusPill->isVisible() && statusPill->property("text").toString() == "Not linked", "unlinked eligible mod status wrong");
-                require(!checkBtn->isVisible(), "Check for updates shown for unlinked mod");
+                require(!checkAgainBtn->isVisible(), "Check again shown for unlinked mod");
 
                 // Unlinked uncheckable mod with linkReason.
                 unlinkedMod.insert("linkEligible", false);
@@ -1203,6 +1459,8 @@ Item {
             CatalogRow uninstalled = row;
             uninstalled.key = {"mod", "9999999"}; uninstalled.identity = uninstalled.key.identity();
             uninstalled.title = "Masked preview fixture";
+            // A list-only summary: GameBanana's index has no download count.
+            uninstalled.metadata = {{"downloads", "0"}, {"likes", "3"}, {"hydrated", false}, {"thumbnail", "file:///missing-fixture.png"}};
             model->catalog()->model()->replace({row, uninstalled}, {}, {});
             QTimer::singleShot(400, window, [window, model] {
                 try {
@@ -1211,6 +1469,15 @@ Item {
                         if (object->objectName() == "catalogRow" && object->property("heading").toString().startsWith("A very long"))
                             card = qobject_cast<QQuickItem *>(object);
                     require(card, "production CatalogRow missing");
+                    QObject *listOnly = nullptr;
+                    for (auto *object : objects(window))
+                        if (object->objectName() == "catalogRow" && object->property("heading").toString() == "Masked preview fixture")
+                            listOnly = object;
+                    require(listOnly, "list-only CatalogRow missing");
+                    require(!listOnly->property("statsText").toString().contains("download"), "unhydrated summary claims 0 downloads");
+                    for (const auto &stat : listOnly->property("catalogStats").toList())
+                        require(stat.toMap().value("icon").toString() != "download", "unhydrated summary shows a download stat");
+                    require(card->property("statsText").toString().contains("1,234 downloads") || card->property("statsText").toString().contains("1234 downloads"), "hydrated download count missing");
                     auto *host = qvariant_cast<QQuickItem *>(card->property("resultHost"));
                     require(host, "production Browse result host missing");
                     const auto originalWidth = host->width();
@@ -1305,6 +1572,20 @@ Item {
         QMetaObject::invokeMethod(window, "screenshotSetup", Q_ARG(QVariant, QStringLiteral("browse")));
         QTimer::singleShot(1800, window, [window, model] {
             try {
+                // The top Browse listing has no Back, keeps its slot reserved, and Escape does not leave Browse.
+                auto *backSlot = qobject_cast<QQuickItem *>(named(window, "browseBackSlot"));
+                auto *backButton = qobject_cast<QQuickItem *>(named(window, "browseBackButton"));
+                require(backSlot && backButton && backSlot->width() > 40, "Back slot is not reserved on the Browse title row");
+                require(!backButton->isVisible(), "Back shown on the top Browse listing");
+                realKey(window, Qt::Key_Escape);
+                require(named(window, "browseTab")->property("checked").toBool(), "Escape left the top Browse page");
+                // A mod page opened from the Library leaves a "return to Library" trip; the rail's Browse ends it.
+                model->catalog()->openSubmission(QVariantMap{{"provider", "gamebanana"}, {"submissionType", "mod"}, {"submissionId", "42"}}, true);
+                require(model->catalog()->backTarget() == "library", "Library trip not recorded");
+                realClick(window, "browseTab");
+                require(!model->catalog()->canBack() && !backButton->isVisible(), "Back stayed on the Browse listing after picking Browse in the rail");
+                realKey(window, Qt::Key_Escape);
+                require(named(window, "browseTab")->property("checked").toBool(), "Escape left Browse for the Library");
                 model->catalog()->updateQuery({{"search", "fixture"}, {"categories", QStringList{"Test"}}, {"heroes", QStringList{"Abrams"}}, {"excludeFilters", true}});
                 const auto before = model->catalog()->queryState();
                 realClick(window, "browseModsButton");
@@ -1320,12 +1601,19 @@ Item {
                 const auto after = model->catalog()->queryState();
                 require(after.value("search") == "fixture" && after.value("excludeFilters").toBool(), "kind switch cleared search/exclusion");
                 require(after.value("categories").toStringList().isEmpty() && after.value("heroes").toStringList().isEmpty(), "kind switch kept incompatible filters");
-                model->catalog()->updateQuery({{"kind", "mod"}, {"search", ""}, {"excludeFilters", false}, {"favoritesOnly", true}, {"hideNsfw", true}});
+                // Nothing differs from the defaults: no count and no reset button, even with mature results hidden.
+                model->catalog()->updateQuery({{"kind", "mod"}, {"search", ""}, {"excludeFilters", false}, {"favoritesOnly", false}, {"hideNsfw", true}});
                 named(window, "browseFilterFlow")->setProperty("enabled", true);
                 auto *more = named(window, "browseMoreFilters");
-                require(more->property("count").toInt() == 2, "active secondary filters are not counted");
+                require(more->property("count").toInt() < 0, "default filters are counted");
+                require(!qobject_cast<QQuickItem *>(named(window, "browseResetFilters"))->isVisible(), "Clear filters shown with nothing to clear");
+                model->catalog()->updateQuery({{"favoritesOnly", true}});
+                named(window, "browseFilterFlow")->setProperty("enabled", true);
+                require(more->property("count").toInt() == 1, "active secondary filters are not counted");
+                require(qobject_cast<QQuickItem *>(named(window, "browseResetFilters"))->isVisible()
+                        && named(window, "browseResetFilters")->property("text").toString() == "Clear filters", "Clear filters missing while a filter is active");
                 const auto *filtersAccessible = QAccessible::queryAccessibleInterface(more);
-                require(filtersAccessible && filtersAccessible->text(QAccessible::Name).contains("2"), "filter count is missing from the accessible name");
+                require(filtersAccessible && filtersAccessible->text(QAccessible::Name).contains("1"), "filter count is missing from the accessible name");
                 realClick(window, "browseMoreFilters");
                 QTimer::singleShot(300, window, [window, model] {
                     try {
@@ -1335,6 +1623,17 @@ Item {
                         click(window, "browseResetFilters");
                         const auto query = model->catalog()->queryState();
                         require(!query.value("favoritesOnly").toBool() && query.value("hideNsfw").toBool(), "reset did not restore secondary defaults");
+                        // Clear filters never changes the mature-content preference in Settings.
+                        auto *preferences = qmlEngine(window)->singletonInstance<QObject *>("Deadlock.Native", "Preferences");
+                        require(preferences && preferences->setProperty("hideNsfwMods", false), "mature preference could not be changed");
+                        model->catalog()->updateQuery({{"favoritesOnly", true}});
+                        named(window, "browseFilterFlow")->setProperty("enabled", true);
+                        require(named(window, "browseMoreFilters")->property("count").toInt() == 1, "turning mature hiding off was counted as a filter");
+                        click(window, "browseResetFilters");
+                        require(!preferences->property("hideNsfwMods").toBool() && !model->catalog()->queryState().value("hideNsfw").toBool(),
+                                "Clear filters changed the mature-content preference");
+                        require(!model->catalog()->queryState().value("favoritesOnly").toBool(), "Clear filters left a filter on");
+                        preferences->setProperty("hideNsfwMods", true);
                         std::puts("PASS UI Browse secondary filters"); QCoreApplication::exit(0);
                     } catch (const std::exception &error) {
                         std::fprintf(stderr, "FAIL Browse filters: %s\n", error.what()); QCoreApplication::exit(1);
@@ -2034,7 +2333,7 @@ QtObject {
         timer->start(); return;
     }
     if (scenario == "review-status") {
-        QTimer::singleShot(100, window, [window] {
+        QTimer::singleShot(100, window, [window, model] {
             try {
                 QQmlComponent launchWarnings(qmlEngine(window));
                 launchWarnings.setData(R"(import QtQml
@@ -2054,6 +2353,35 @@ QtObject {
                     {"externalGameinfoChange",false},{"canRecover",true},{"updatesOffline",false}};
                 std::unique_ptr<QObject> notice(component.createWithInitialProperties({{"library",data}}));
                 require(bool(notice), qPrintable(component.errorString()));
+                {
+                    // Routine "checking" progress must not open a banner: it would push the navigation rail down.
+                    QVariantMap quiet = data;
+                    quiet["lastBulkResult"] = QVariantMap{};
+                    quiet["updatesChecking"] = true; quiet["healthChecking"] = true;
+                    std::unique_ptr<QObject> quietNotice(component.createWithInitialProperties({{"library",quiet}}));
+                    require(bool(quietNotice), qPrintable(component.errorString()));
+                    qobject_cast<QQuickItem *>(quietNotice.get())->setParentItem(window->contentItem());
+                    require(!quietNotice->property("visible").toBool() && quietNotice->property("checkMessage").toString().isEmpty(),
+                            "routine update check opened a banner");
+                    // A banner that is up for fixable mods stays up, with the same text, while the next fixes check runs.
+                    // Driven through the real LibraryModel: one health signal both empties the report and marks the check running.
+                    std::unique_ptr<QObject> liveNotice(component.createWithInitialProperties({{"library", QVariant::fromValue(model)}}));
+                    require(bool(liveNotice), qPrintable(component.errorString()));
+                    qobject_cast<QQuickItem *>(liveNotice.get())->setParentItem(window->contentItem());
+                    auto *liveText = named(liveNotice.get(), "modHealthNotice");
+                    require(!liveNotice->property("visible").toBool(), "fixes banner shown before any report");
+                    ModelCheck::setHealth(model, QVariantMap{{"running", false}, {"report", QVariantMap{{"mods", QVariantList{QVariantMap{{"modId", "a"}, {"status", "fixable"}}}}}}});
+                    require(liveNotice->property("visible").toBool() && liveText->property("text").toString() == "1 mod has fixes for this patch", "fixes banner missing");
+                    ModelCheck::setHealth(model, QVariantMap{{"running", true}, {"checked", 0}, {"total", 0}});
+                    require(model->healthChecking() && liveNotice->property("visible").toBool() && liveText->property("text").toString() == "1 mod has fixes for this patch",
+                            "fixes banner disappeared while the next check runs");
+                    ModelCheck::setHealth(model, QVariantMap{{"running", false}, {"report", QVariantMap{{"mods", QVariantList{}}}}});
+                    require(!liveNotice->property("visible").toBool(), "fixes banner stayed after the check found nothing to fix");
+                    ModelCheck::setHealth(model, QVariantMap{});
+                    quiet["updatesChecking"] = false; quiet["healthChecking"] = false; quiet["updatesOffline"] = true;
+                    quietNotice->setProperty("library", quiet);
+                    require(quietNotice->property("visible").toBool(), "failed update check lost its banner");
+                }
                 auto *item = qobject_cast<QQuickItem *>(notice.get());
                 item->setParentItem(window->contentItem()); item->setWidth(700); item->setHeight(200);
                 require(named(item,"bulkResultLabel")->property("visible").toBool(), "bulk result missing");
@@ -2958,8 +3286,8 @@ QtObject {
                                     for(auto *o:objects(window))if(o->inherits("QQuickPopup") && o->property("visible").toBool()){
                                         realKey(window,Qt::Key_Escape);state->modified=QDateTime::currentMSecsSinceEpoch();return;
                                     }
-                                    auto *check=qobject_cast<QQuickItem *>(named(window,"modCheckUpdatesButton"));
-                                    require(check->isVisible() && check->isEnabled(),"visible update check is unavailable in the native inspector");
+                                    auto *check=qobject_cast<QQuickItem *>(named(window,"checkUpdatesButton"));
+                                    require(check->isVisible() && check->isEnabled(),"visible update check is unavailable in the Library");
                                     realClickItem(window,check);state->stage=9;state->modified=QDateTime::currentMSecsSinceEpoch();return;
                                 }
                                 if(state->stage==9) {

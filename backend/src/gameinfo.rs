@@ -109,6 +109,25 @@ pub(crate) fn mount_directory(c: &std::path::Path, mount: &str) -> Result<std::p
     }
     Ok(dir)
 }
+const OWNED_COMMENT: &str = "// Modlock";
+/// A Mod or Write citadel line that Modlock wrote, marked by its comment.
+/// Returns the whole line's byte range so every rewrite drops it.
+fn owned_path_line(s:&str,key:&Token,value:&Token)->Result<Option<(usize,usize)>,NativeError>{
+    if !matches!(key.text.as_str(),"Mod"|"Write") || value.text!="citadel" {return Ok(None);}
+    let start=s[..key.start].rfind('\n').map_or(0,|n|n+1);
+    let end=s[value.end..].find('\n').map_or(s.len(),|n|value.end+n+1);
+    if s[value.end..end].trim()!=OWNED_COMMENT {return Ok(None);}
+    if !s[start..key.start].trim().is_empty() {return Err(bad());}
+    Ok(Some((start,end)))
+}
+/// True when re-rendering the Modlock mounts already present gives the same
+/// text: the native Game lines lead the block and the owned Mod/Write lines
+/// match them. Older Apply output without Mod/Write lines is not current.
+pub(crate) fn search_paths_current(s:&str)->Result<bool,NativeError>{
+    let native=mounts(s)?.into_iter().filter(|m|m.starts_with("citadel/deadlock_native/")).collect::<Vec<_>>();
+    let known=native.iter().cloned().collect::<HashSet<_>>();
+    Ok(parse_inner(s,&known,None,&native,Some(&native),None).is_ok_and(|(out,_)|out==s))
+}
 /// Direct SearchPaths values from the same parser used for gameinfo edits.
 pub(crate) fn mounts(s:&str)->Result<Vec<String>,NativeError>{
     let mut values=Vec::new();
@@ -166,6 +185,7 @@ fn parse_with_unmanaged(s:&str,known:&HashSet<String>,previous:Option<&str>,next
     let mut seen = HashSet::new();
     let mut native = Vec::new();
     let mut original_addons_seen = false;
+    let (mut other_mod, mut other_write) = (false, false);
     while i < t.len() {
         if t[i].text == "}" {
             if stack.pop().is_none() {
@@ -216,6 +236,9 @@ fn parse_with_unmanaged(s:&str,known:&HashSet<String>,previous:Option<&str>,next
                 values.push(value.text.clone());i+=2;continue;
             }
             if key.text=="Game" && unmanaged.contains(&value.text) {i+=2;continue;}
+            if let Some(line)=owned_path_line(s,key,value)? {removals.push((line.0,line.1,String::new()));i+=2;continue;}
+            other_mod |= key.text.eq_ignore_ascii_case("Mod");
+            other_write |= key.text.eq_ignore_ascii_case("Write");
             let suspect = norm.starts_with("citadel/modlock/") || norm == "citadel/modlock" || norm
                 .split('/')
                 .any(|x| x.starts_with("addons") || x == "deadlock_native");
@@ -267,7 +290,16 @@ fn parse_with_unmanaged(s:&str,known:&HashSet<String>,previous:Option<&str>,next
     let at = insert.ok_or_else(bad)?;
     let nl = if s.contains("\r\n") { "\r\n" } else { "\n" };
     let mut edits: Vec<(usize, usize, String)> = removals;
-    edits.push((at, at, next.iter().map(|mount| format!("\t\t\tGame\t\"{mount}\"{nl}")).collect()));
+    let mut lines: String = next.iter().map(|mount| format!("\t\t\tGame\t\"{mount}\"{nl}")).collect();
+    // Since Deadlock build 27071638 the first Game path becomes the MOD and
+    // write path unless Mod/Write lines name one. Keep both on citadel while
+    // Modlock mounts come first, or the game reads its default keybindings
+    // from our folder and writes logs into it.
+    if !next.is_empty() {
+        if !other_mod {lines.push_str(&format!("\t\t\tMod\t\"citadel\"\t{OWNED_COMMENT}{nl}"));}
+        if !other_write {lines.push_str(&format!("\t\t\tWrite\t\"citadel\"\t{OWNED_COMMENT}{nl}"));}
+    }
+    edits.push((at, at, lines));
     edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     let mut out = s.to_owned();
     for (a, b, replacement) in edits {
@@ -298,5 +330,43 @@ mod edge_mount_tests {
         let (flat,_)=replace(source,&known,None,"citadel/deadlock_native/new").unwrap();
         let (sharded,_)=replace_many(source,&known,&[],&["citadel/deadlock_native/new/shard01".into()]).unwrap();
         for result in [flat,sharded] {assert!(result.contains("Game citadel/custom/modlock/assets\n"));}
+    }
+}
+
+#[cfg(test)]
+mod owned_path_tests {
+    use super::*;
+    const STOCK: &str = "GameInfo\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame_LowViolence\tcitadel_lv\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t\tGame\t\t\t\tcore\r\n\t\t}\r\n\t}\r\n}\r\n";
+    fn shards() -> Vec<String> {vec!["citadel/deadlock_native/g/repairs".into(),"citadel/deadlock_native/g/shard01".into()]}
+    #[test]
+    fn apply_keeps_citadel_as_mod_and_write_path() {
+        let (applied,_)=replace_many(STOCK,&HashSet::new(),&[],&shards()).unwrap();
+        let block=&applied[applied.find("SearchPaths").unwrap()..];
+        let mod_at=block.find("\t\t\tMod\t\"citadel\"\t// Modlock\r\n").expect("Mod citadel line");
+        let write_at=block.find("\t\t\tWrite\t\"citadel\"\t// Modlock\r\n").expect("Write citadel line");
+        assert!(block.find("shard01").unwrap()<mod_at && mod_at<write_at && write_at<block.find("Game_LowViolence").unwrap());
+        assert!(search_paths_current(&applied).unwrap());
+        // Re-applying replaces the owned lines instead of repeating them.
+        let next=vec!["citadel/deadlock_native/h/shard01".to_owned()];
+        let (again,_)=replace_many(&applied,&HashSet::new(),&shards(),&next).unwrap();
+        assert_eq!(again.matches("Mod\t\"citadel\"").count(),1);
+        assert_eq!(again.matches("Write\t\"citadel\"").count(),1);
+        // Removing every Modlock mount gives back the stock bytes.
+        assert_eq!(replace_many(&again,&HashSet::new(),&next,&[]).unwrap().0,STOCK);
+        assert!(search_paths_current(STOCK).unwrap());
+    }
+    #[test]
+    fn older_apply_output_is_not_current() {
+        let old=STOCK.replace("\t\t{\r\n\t\t\tGame_Low","\t\t{\r\n\t\t\tGame\t\"citadel/deadlock_native/g/repairs\"\r\n\t\t\tGame\t\"citadel/deadlock_native/g/shard01\"\r\n\t\t\tGame_Low");
+        assert!(!search_paths_current(&old).unwrap());
+        let (fixed,_)=replace_many(&old,&HashSet::new(),&shards(),&shards()).unwrap();
+        assert!(search_paths_current(&fixed).unwrap());
+    }
+    #[test]
+    fn existing_mod_and_write_lines_are_left_alone() {
+        let edited=STOCK.replace("\t\t\tGame\t\t\t\tcitadel\r\n","\t\t\tMod\t\t\t\tcitadel\r\n\t\t\tWrite\t\t\t\tcitadel\r\n\t\t\tGame\t\t\t\tcitadel\r\n");
+        let (applied,_)=replace_many(&edited,&HashSet::new(),&[],&shards()).unwrap();
+        assert!(!applied.contains("// Modlock"));
+        assert_eq!(replace_many(&applied,&HashSet::new(),&shards(),&[]).unwrap().0,edited);
     }
 }

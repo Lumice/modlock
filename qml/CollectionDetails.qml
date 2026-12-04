@@ -179,7 +179,13 @@ FocusScope {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
-            Button { id: back; flat: true; icon.source: Theme.icon("arrow-left"); text: qsTr("Back"); enabled: root.controller.canBack; onClicked: root.controller.back() }
+            Button {
+                id: back
+                flat: true; icon.source: Theme.icon("arrow-left")
+                text: root.controller.backTarget === "library" ? qsTr("Library") : qsTr("Back")
+                Accessible.name: root.controller.backTarget === "library" ? qsTr("Back to Library") : qsTr("Back")
+                enabled: root.controller.canBack; onClicked: root.controller.back()
+            }
             Label { Layout.fillWidth: true; text: root.header.name || qsTr("Collection"); textFormat: Text.PlainText; font.pointSize: Theme.heading; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
             Button { text: qsTr("GameBanana"); icon.source: Theme.icon("external"); visible: !!root.header.profileUrl; onClicked: root.controller.openLink(root.header.profileUrl) }
         }

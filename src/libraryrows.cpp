@@ -411,6 +411,7 @@ QVariantMap LibraryRows::effectiveDetails(const LibraryMod &mod) const {
     const auto media=m_media->projection(mod.id,*key);
     if(media){
         if(!media->authorId.isEmpty())result.insert("authorId",media->authorId);
+        if(!media->catalog.isEmpty())result.insert("catalog",media->catalog);
         if(mod.localArtwork.isEmpty() && mod.localPreview.isEmpty() && mod.images.isEmpty()) {
             result.insert("images",media->images);result.insert("previewHidden",mod.previewHidden||media->masked);
         }
@@ -422,6 +423,7 @@ QByteArray LibraryRows::mediaFingerprint(const LibraryMod &mod) const {
     const auto key=SubmissionKey::decode(QJsonObject::fromVariantMap(mod.remoteSubmission));if(!key)return {};
     const auto media=m_media->projection(mod.id,*key);if(!media)return {};
     QJsonArray value;value.append(media->authorId);value.append(mod.previewHidden||media->masked);for(const auto &url:media->images)value.append(url);
+    value.append(QJsonObject::fromVariantMap(media->catalog));
     return QCryptographicHash::hash(QJsonDocument(value).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256);
 }
 bool LibraryRows::notifyMediaChanged(const QString &id){

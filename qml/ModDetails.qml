@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
 import "HealthText.js" as HealthText
+import "UpdateText.js" as UpdateText
 import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtQuick.Layouts
@@ -14,10 +15,14 @@ Pane {
     required property var mod
     required property bool readOnly
     property bool toggleReadOnly: readOnly
-    property LibraryModel library: null
+    // A LibraryModel; left untyped so UI checks can drive its update state with a stand-in.
+    property var library: null
     property bool nativeMode: false
     readonly property string profileName: library ? ((library.profiles.find(profile => profile.id === library.viewedProfileId) || {}).name || qsTr("Default")) : qsTr("Default")
     readonly property bool hasModPage: !!(mod.remoteSubmission && mod.remoteSubmission.submissionId)
+    // "Checked 2 hours ago" and "Updated 4 days ago" stay honest while the panel is open.
+    property real nowSeconds: Date.now() / 1000
+    Timer { interval: 30000; repeat: true; running: root.visible; onTriggered: root.nowSeconds = Date.now() / 1000 }
     property bool fontsExpanded: false
     property bool technicalExpanded: false
     readonly property bool hasFontRecords: !!mod.id && ((mod.fonts || []).length > 0 || (mod.fontOwned || []).length > 0
@@ -101,14 +106,40 @@ Pane {
     signal replacementRequested(string modId, string action)
     signal toggleRequested(string id, bool enabled)
     signal removalRequested(string modId, bool deleteLibrary)
+    // The cached GameBanana page of a linked mod, for display only. The library record keeps its install-time name.
+    readonly property var catalog: root.nativeMode && root.hasModPage && !!root.mod.catalog ? root.mod.catalog : ({})
+    readonly property bool hasCatalog: Object.keys(catalog).length > 0
+    readonly property string catalogTitle: String(catalog.title || "")
+    readonly property string displayTitle: catalogTitle !== "" ? catalogTitle : String(root.mod.title || "")
+    readonly property bool renamedSinceInstall: catalogTitle !== "" && !!root.mod.title && catalogTitle !== root.mod.title
+    readonly property string heroText: Theme.meaningful(hasCatalog && catalog.hero ? catalog.hero : root.mod.hero)
+    readonly property string kindText: Theme.meaningful(hasCatalog && catalog.category ? catalog.category : root.mod.kind)
+    readonly property var tagList: (catalog.tags || []).filter(tag => tag !== heroText && tag !== kindText).slice(0, 4)
+    // Only for rows the update check does not cover (no result of its own: not available, unsure, version
+    // unknown or current), yet the page was updated after this copy was added. A hint only: it grants no
+    // replacement authority.
+    // The latest file upload when the cached page knows it (null on summaries that were never hydrated), else the
+    // page's own update date, which description or screenshot edits also move.
+    readonly property var uploadedAt: Number(catalog.filesUpdatedAt) > 0 ? catalog.filesUpdatedAt : catalog.updatedAt
+    readonly property bool updateCheckCovers: !!root.mod.update && (!!root.mod.update.status || root.mod.update.versionUnknown === true)
+    readonly property bool newerUploadHint: root.nativeMode && !!root.mod.id && root.hasModPage && !root.canReplace && !updateCheckCovers
+                                            && UpdateText.newerUpload(root.uploadedAt, root.mod.addedAt)
+    function addedLabel(value) {
+        const date = new Date(value)
+        if (!value || isNaN(date.getTime())) return ""
+        const sameYear = date.getFullYear() === new Date().getFullYear()
+        return qsTr("Added %1").arg(Qt.formatDate(date, sameYear ? qsTr("d MMM") : qsTr("d MMM yyyy")))
+    }
     function metadataLine(mod, hasPage) {
         const parts = []
         const author = Theme.meaningful(mod.author)
         if (root.nativeMode && author && author.toLowerCase() !== "unknown author") parts.push(author)
         if (mod.sizeBytes !== undefined && mod.sizeBytes !== null) parts.push(Theme.bytes(mod.sizeBytes))
         if (mod.variantName) parts.push(mod.variantName)
-        if (root.nativeMode && Theme.meaningful(mod.hero)) parts.push(mod.hero)
-        if (root.nativeMode && Theme.meaningful(mod.kind)) parts.push(mod.kind)
+        // With the page's own pills, hero and type are shown there instead of in this line.
+        if (root.nativeMode && !root.hasCatalog && Theme.meaningful(mod.hero)) parts.push(mod.hero)
+        if (root.nativeMode && !root.hasCatalog && Theme.meaningful(mod.kind)) parts.push(mod.kind)
+        if (root.nativeMode && hasPage) { const added = root.addedLabel(mod.addedAt); if (added) parts.push(added) }
         return parts.join(" · ")
     }
     function focusDownloads() { if (downloadActions.visible && downloadActions.enabled) downloadActions.forceActiveFocus() }
@@ -150,7 +181,7 @@ Pane {
     readonly property bool replacementEnabled: canReplace && !root.readOnly && !!root.remote && root.remote.replacementAvailable
     readonly property var updateInfo: {
         if (!root.nativeMode || !root.mod.id)
-            return { showStrip: false, pillText: "", pillTone: "muted", pillIcon: "", noteText: "" }
+            return { showStrip: false, pillText: "", pillTone: "muted", pillIcon: "", noteText: "", checkAgain: false }
         const upd = root.mod.update || ({})
         const status = String(upd.status || "")
         const versionUnknown = upd.versionUnknown === true
@@ -164,6 +195,7 @@ Pane {
         const onActiveProfile = !root.library || root.library.activeProfileId === root.library.viewedProfileId
         const cardVisible = status === "available" || versionUnknown
 
+        // checkAgain: the states where asking again can change the answer.
         if (root.mod.linkEligible || !root.hasModPage) {
             if (root.mod.linkEligible) {
                 return {
@@ -171,7 +203,8 @@ Pane {
                     pillText: qsTr("Not linked"),
                     pillTone: "muted",
                     pillIcon: "",
-                    noteText: qsTr("Link to GameBanana to check for updates.")
+                    noteText: qsTr("Link to GameBanana to check for updates."),
+                    checkAgain: false
                 }
             }
             return {
@@ -180,7 +213,8 @@ Pane {
                 pillTone: "muted",
                 pillIcon: "",
                 noteText: linkReason ? qsTr("GameBanana link unavailable: %1").arg(Theme.friendlyError(linkReason))
-                                     : qsTr("This mod isn't linked to a GameBanana page.")
+                                     : qsTr("This mod isn't linked to a GameBanana page."),
+                checkAgain: false
             }
         }
         if (checking) {
@@ -189,7 +223,8 @@ Pane {
                 pillText: qsTr("Checking for updates…"),
                 pillTone: "accent",
                 pillIcon: "refresh",
-                noteText: ""
+                noteText: "",
+                checkAgain: false
             }
         }
         if (err !== "") {
@@ -198,7 +233,8 @@ Pane {
                 pillText: qsTr("Update check failed"),
                 pillTone: "danger",
                 pillIcon: "alert",
-                noteText: err
+                noteText: err,
+                checkAgain: true
             }
         }
         if (offline) {
@@ -207,7 +243,8 @@ Pane {
                 pillText: qsTr("Offline"),
                 pillTone: "warning",
                 pillIcon: "alert",
-                noteText: qsTr("Couldn't reach GameBanana to check for updates.")
+                noteText: qsTr("Couldn't reach GameBanana to check for updates."),
+                checkAgain: true
             }
         }
         if (cardVisible) {
@@ -216,7 +253,8 @@ Pane {
                 pillText: "",
                 pillTone: "muted",
                 pillIcon: "",
-                noteText: !root.mod.linkEligible && linkReason ? Theme.friendlyError(linkReason) : ""
+                noteText: !root.mod.linkEligible && linkReason ? Theme.friendlyError(linkReason) : "",
+                checkAgain: false
             }
         }
         if (status === "unsure") {
@@ -227,7 +265,9 @@ Pane {
                 pillIcon: "alert",
                 noteText: [updReason ? Theme.friendlyError(updReason) : "",
                            linkReason && linkReason !== updReason ? Theme.friendlyError(linkReason) : ""]
-                    .filter(Boolean).join("\n") || qsTr("Updates couldn't be confirmed automatically.")
+                    .filter(Boolean).join("\n") || qsTr("Updates couldn't be confirmed automatically."),
+                // Asking again rarely changes an unconfirmed version (private page, ambiguous files).
+                checkAgain: false
             }
         }
         if (status === "current" && hasChecked && String(upd.modId || "") === String(root.mod.id)) {
@@ -236,9 +276,10 @@ Pane {
                 pillText: qsTr("No update found at last check"),
                 pillTone: "muted",
                 pillIcon: "check",
-                noteText: linkReason
-                    ? Theme.friendlyError(linkReason) + "\n" + qsTr("Saved result. Use Check for updates at the top of Library to refresh it.")
-                    : qsTr("Based on saved update data. Check again for the latest files.")
+                noteText: [linkReason ? Theme.friendlyError(linkReason) : "",
+                           root.library ? UpdateText.checkedLabel(root.library.lastUpdateCheck, root.nowSeconds) : ""]
+                    .filter(Boolean).join("\n"),
+                checkAgain: false
             }
         }
         return {
@@ -248,7 +289,8 @@ Pane {
             pillIcon: "",
             noteText: !root.mod.linkEligible && linkReason ? Theme.friendlyError(linkReason)
                 : !onActiveProfile ? qsTr("Switch to the active profile to check updates.")
-                : qsTr("Run Check for updates to see if a newer file is available.")
+                : qsTr("This mod hasn't been checked for updates yet."),
+            checkAgain: true
         }
     }
     readonly property string modState: !mod.id ? ""
@@ -331,8 +373,8 @@ Pane {
                 source: root.currentImage
                 hidden: root.mod.previewHidden || false
                 contextKey: root.mediaContextKey
-                description: qsTr("Preview of %1").arg(root.mod.title || "")
-                placeholderTitle: root.mod.title || ""
+                description: qsTr("Preview of %1").arg(root.displayTitle)
+                placeholderTitle: root.displayTitle
                 allowReveal: true
                 active: root.visible
                 TapHandler { enabled: preview.ready && !root.viewerOpen; onTapped: root.openViewer(largerButton) }
@@ -413,12 +455,22 @@ Pane {
                     id: titleLabel
                     objectName: "detailTitle"
                     Layout.fillWidth: true
-                    text: root.mod.title || qsTr("Select a mod")
+                    text: root.displayTitle || qsTr("Select a mod")
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.family: Theme.displayFamily
                     font.pointSize: Theme.heading
                     font.weight: Font.DemiBold
+                }
+                Label {
+                    objectName: "detailInstalledName"
+                    Layout.fillWidth: true
+                    visible: root.renamedSinceInstall
+                    text: qsTr("Installed as %1").arg(root.mod.title || "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.faint
+                    font.pointSize: Theme.small
                 }
                 Label {
                     objectName: "detailAuthor"
@@ -430,12 +482,17 @@ Pane {
                     color: Theme.secondary
                 }
                 Flow {
-                    visible: !root.nativeMode
+                    id: pillFlow
+                    visible: !root.nativeMode || root.hasCatalog
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spacing4
                     spacing: 6
-                    StatusPill { objectName: "detailHero"; visible: !!Theme.meaningful(root.mod.hero); text: root.mod.hero || "" }
-                    StatusPill { objectName: "detailKind"; visible: !!Theme.meaningful(root.mod.kind); text: root.mod.kind || "" }
+                    StatusPill { objectName: "detailHero"; visible: root.heroText !== ""; text: root.heroText }
+                    StatusPill { objectName: "detailKind"; visible: root.kindText !== ""; text: root.kindText }
+                    Repeater {
+                        model: root.nativeMode ? root.tagList : []
+                        StatusPill { required property string modelData; objectName: "detailTag"; text: modelData; width: Math.min(implicitWidth, pillFlow.width) }
+                    }
                 }
             }
             Label {
@@ -596,7 +653,11 @@ Pane {
                     onActivated: root.library.setFixEnabled(root.mod.id, currentIndex === 0)
                 }
             }
-            ColumnLayout {
+            // A plain Column, not a ColumnLayout: its width comes from the page, so the pill can
+            // be capped by it. A layout whose only visible child is the pill would otherwise size
+            // itself from the pill while the pill's maximum came from the layout, and both
+            // settled at zero width.
+            Column {
                 id: modUpdateStatusStrip
                 objectName: "modUpdateStatusStrip"
                 Layout.fillWidth: true
@@ -610,11 +671,11 @@ Pane {
                     text: root.updateInfo.pillText
                     tone: root.updateInfo.pillTone
                     iconName: root.updateInfo.pillIcon
-                    Layout.maximumWidth: parent.width
+                    width: Math.min(implicitWidth, modUpdateStatusStrip.width)
                 }
                 Label {
                     objectName: "modUpdateStatusNote"
-                    Layout.fillWidth: true
+                    width: modUpdateStatusStrip.width
                     visible: root.updateInfo.noteText !== ""
                     text: root.updateInfo.noteText
                     textFormat: Text.PlainText
@@ -622,6 +683,87 @@ Pane {
                     font.pointSize: Theme.small
                     color: Theme.secondary
                 }
+                Button {
+                    objectName: "modCheckAgainButton"
+                    visible: root.updateInfo.checkAgain === true
+                    flat: true
+                    icon.source: Theme.icon("refresh")
+                    text: qsTr("Check again")
+                    // The same check as the Library's button: it covers every mod.
+                    enabled: !!root.library && !root.library.busy && !root.library.loading && !root.library.updatesChecking
+                             && !root.library.healthChecking && root.library.activeProfileId === root.library.viewedProfileId
+                    onClicked: { root.library.checkForUpdates(); root.library.checkModHealth() }
+                }
+            }
+            // Not a Callout: its action row cannot wrap, and these two buttons do not fit side by side in the panel.
+            Rectangle {
+                id: newerUploadHint
+                objectName: "modNewerUploadHint"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spacing16
+                Layout.rightMargin: Theme.spacing16
+                visible: root.newerUploadHint
+                property string text: qsTr("Updated on GameBanana %1, after you added this copy.").arg(UpdateText.age(root.uploadedAt, root.nowSeconds))
+                implicitHeight: hintColumn.implicitHeight + Theme.spacing24
+                radius: Theme.radiusCard
+                color: Theme.accentSoft
+                border.color: Qt.alpha(Theme.accentInk, .28)
+                ColumnLayout {
+                    id: hintColumn
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacing12
+                    spacing: Theme.spacing8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacing12
+                        ColorImage {
+                            Layout.alignment: Qt.AlignTop
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                            source: Theme.icon("info")
+                            sourceSize: Qt.size(18, 18)
+                            color: Theme.accentInk
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: newerUploadHint.text
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.secondary
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacing4
+                        Button {
+                            objectName: "newerUploadChangesButton"
+                            flat: true
+                            text: qsTr("See changes")
+                            onClicked: root.changelogRequested(root.mod.remoteSubmission)
+                        }
+                        Button {
+                            objectName: "newerUploadLinkButton"
+                            flat: true
+                            visible: root.nativeMode && !!root.mod.linkEligible
+                            text: qsTr("Link to GameBanana for updates…")
+                            enabled: !root.readOnly && !!root.remote && root.remote.replacementAvailable
+                            onClicked: root.replacementRequested(root.mod.id, "link")
+                        }
+                    }
+                }
+            }
+            Label {
+                objectName: "detailExcerpt"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spacing16
+                Layout.rightMargin: Theme.spacing16
+                visible: !!root.mod.id && root.hasCatalog && text !== ""
+                text: String(root.catalog.excerpt || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                color: Theme.secondary
             }
             Flow {
                 Layout.fillWidth: true
@@ -630,16 +772,6 @@ Pane {
                 spacing: Theme.spacing4
                 // From the conditions, not the children's visible (which follows this item's own visibility).
                 visible: !!root.mod.id && (root.nativeMode || root.hasModPage || root.hasTechnicalDetails)
-                Button {
-                    id: modCheckUpdatesButton
-                    objectName: "modCheckUpdatesButton"
-                    visible: root.canReplace
-                    enabled: root.replacementEnabled && !!root.library && !root.library.updatesChecking
-                             && root.library.activeProfileId === root.library.viewedProfileId
-                    text: qsTr("Check for updates")
-                    icon.source: Theme.icon("refresh")
-                    onClicked: root.library.checkForUpdates()
-                }
                 ToolButton {
                     id: modActions
                     objectName: "modActionsButton"
@@ -706,7 +838,7 @@ Pane {
                     id: providerButton
                     objectName: "modPageButton"
                     visible: root.hasModPage
-                    text: qsTr("Mod page")
+                    text: qsTr("Open mod page")
                     flat: true
                     icon.source: Theme.icon("external")
                     Accessible.description: qsTr("Open this mod's GameBanana page inside the app")
@@ -758,6 +890,16 @@ Pane {
                             text: root.technicalSummary
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
+                            color: Theme.secondary
+                            font.pointSize: Theme.small
+                        }
+                        Label {
+                            objectName: "detailInstalledAs"
+                            Layout.fillWidth: true
+                            visible: root.renamedSinceInstall
+                            text: qsTr("Installed as %1").arg(root.mod.title || "")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
                             color: Theme.secondary
                             font.pointSize: Theme.small
                         }
@@ -887,7 +1029,7 @@ Pane {
         valid: !!snapshot && root.visible && !!root.mod.id && root.images.length > 0
                && snapshot.token === root.mediaContextKey && snapshot.hidden === !!root.mod.previewHidden
                && viewer.sameSources(snapshot.sources, root.images)
-        title: root.mod.title || qsTr("Mod preview")
+        title: root.displayTitle || qsTr("Mod preview")
         onFocusRequested: (state, owner, target, index) => {
             if (!root.visible) return
             if (target && target.visible && target.enabled) target.forceActiveFocus()

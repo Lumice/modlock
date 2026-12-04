@@ -500,6 +500,17 @@ public:
         peer.complete("1000", image, model.m_dataDir);
         QTRY_VERIFY_WITH_TIMEOUT(model.modDetails(id)["images"].toStringList() == QStringList{image}, 5000);
         QVERIFY(model.modDetails(id)["previewHidden"].toBool());
+        // The cached catalog page describes the installed mod for display only; the library record is untouched.
+        const auto details = model.modDetails(id);
+        const auto catalog = details["catalog"].toMap();
+        QCOMPARE(catalog["title"].toString(), QString("Gallery Reloaded"));
+        QCOMPARE(catalog["hero"].toString(), QString("Ivy"));
+        QCOMPARE(catalog["category"].toString(), QString("Skins"));
+        QCOMPARE(catalog["excerpt"].toString(), QString("First line second line of the page"));
+        QCOMPARE(catalog["tags"].toStringList(), (QStringList{"HUD", "Ult"}));
+        QCOMPARE(catalog["updatedAt"].toLongLong(), 1700000100LL);
+        QCOMPARE(catalog["filesUpdatedAt"].toLongLong(), 1700000200LL);
+        QCOMPARE(details["title"].toString(), QString("Gallery"));
         QCOMPARE(peer.calls("native.catalog.begin", model.m_dataDir).size(), mode == "epoch" ? 2 : 1);
     }
     void edge_bootstrap_root_keeps_pending_creation() {
@@ -3394,6 +3405,8 @@ int main(int argc, char **argv) {
     run("scoped model selected helper", [&] { check.model_selected_helper_discovers_root(); });
     run("scoped model unsupported discovery", [&] { check.model_unsupported_discovery_requires_explicit_root(); });
     run("settings catalog saved policy", [&] { checkSettingsCatalogPolicy(); });
+    run("settings catalog author clear", [&] { checkAuthorClearRestoresListing(); });
+    run("settings catalog library back trip", [&] { checkBackFromLibraryTrip(); });
     run("settings catalog reset gate", [&] { checkSettingsCatalogResetGate(QStringLiteral(TEST_HELPER_PATH)); });
     run("running discards queued toggles", [&] { check.running_discards_queued_toggles(); });
     run("running lock survives incomplete scan", [&] { check.running_lock_survives_incomplete_scan(); });

@@ -391,6 +391,12 @@ impl SyncState {
                         .get_mut(self.hydrate)
                         .filter(|r| &r.key == key)
                         .ok_or_else(storage)?;
+                    if value.is_null() {
+                        // No provider metadata for this row: keep the unhydrated
+                        // summary so an existing hydrated row is not overwritten.
+                        self.hydrate += 1;
+                        continue;
+                    }
                     for (k, v) in value.entries() {
                         record.data[k] = v.clone();
                     }
@@ -939,6 +945,54 @@ mod refresh_regressions {
         std::fs::create_dir_all(root.join("cache/catalog")).unwrap();
         let store = CatalogStore::open(&root).unwrap();
         (root, store)
+    }
+    #[test]
+    fn all_null_hydration_row_keeps_the_rest_of_the_batch() {
+        let a = SubmissionKeyV1::from_slug("900000001").unwrap();
+        let b = SubmissionKeyV1::from_slug("900000002").unwrap();
+        let body = json::array![
+            json::array!["Third Eye", 7523, "HUD", "HUD", "", "", json::array![], a.source()],
+            json::array![null, null, null, null, null, null, null, null]
+        ]
+        .dump();
+        let ProviderDocument::Hydration { values, .. } = super::super::provider::Provider::normalize(
+            ProviderRead::Hydrate { keys: vec![a, b] },
+            body.as_bytes(),
+        )
+        .unwrap() else {
+            panic!("hydration")
+        };
+        assert_eq!(values[0]["downloadCount"], "7523");
+        assert!(values[1].is_null());
+    }
+    #[test]
+    fn null_hydration_value_leaves_record_unhydrated_and_publishes() {
+        let (root, mut store) = store();
+        let mut state = SyncState::open(&mut store, true, false).unwrap();
+        state.saved_full = None;
+        let read = state.next().unwrap();
+        let row = json::parse(include_str!(
+            "../../tests/fixtures/catalog/large-gallery.json"
+        ))
+        .unwrap();
+        let body=object!{_aMetadata:object!{_nRecordCount:1,_bIsComplete:true,_nPerpage:50},_aRecords:vec![row]}.dump();
+        state
+            .accept(super::super::provider::Provider::normalize(read, body.as_bytes()).unwrap())
+            .unwrap();
+        state.local_step(&mut store).unwrap();
+        let Some(ProviderRead::Hydrate { keys }) = state.next() else {
+            panic!("hydrate")
+        };
+        state
+            .accept(ProviderDocument::Hydration {
+                values: keys.iter().map(|_| JsonValue::Null).collect(),
+                keys,
+            })
+            .unwrap();
+        let page = state.publication.as_ref().expect("publication ready");
+        assert_eq!(page.records[0].data["hydrated"], false);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn shrinking_live_total_keeps_progress_within_ui_contract() {

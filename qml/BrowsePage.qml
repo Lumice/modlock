@@ -41,13 +41,13 @@ FocusScope {
     readonly property bool heroGridVisible: skinsMode && !(query.heroes || []).length
     function showHero(hero) { controller.updateQuery({kind: "mod", categories: ["Skins"], heroes: [hero], search: "", excludeFilters: false}) }
     readonly property bool advanced: controller.advanced
-    readonly property int secondaryCount: [query.favoritesOnly, query.hideNsfw, query.nsfwOnly, query.hideObsolete,
+    // Only what differs from the player's defaults. "Hide mature results" is the player's own Settings
+    // preference, so it is never counted and never reset here.
+    readonly property int secondaryCount: [query.favoritesOnly, query.nsfwOnly, query.hideObsolete,
                                            query.includeWips, query.excludeFilters, query.authorRemoteId,
                                            query.updatedAfter, query.addedAfter, query.addedBefore].filter(Boolean).length
-    readonly property bool secondaryChanged: secondaryCount > (query.hideNsfw ? 1 : 0) || !query.hideNsfw
     function resetSecondaryFilters() {
-        Preferences.hideNsfwMods = true
-        controller.updateQuery({favoritesOnly: false, hideNsfw: true, nsfwOnly: false, hideObsolete: false,
+        controller.updateQuery({favoritesOnly: false, nsfwOnly: false, hideObsolete: false,
                                 includeWips: false, excludeFilters: false, authorRemoteId: "",
                                 updatedAfter: null, addedAfter: null, addedBefore: null})
     }
@@ -145,12 +145,28 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spacing8
-            Button {
-                visible: root.controller.canBack
-                text: qsTr("Back")
-                icon.source: Theme.icon("arrow-left")
-                flat: true
-                onClicked: root.controller.back()
+            // Back appears only on sub-levels, and names the page it leaves Browse for. Its slot is
+            // always reserved, so the title never moves when it appears.
+            Item {
+                id: backSlot
+                objectName: "browseBackSlot"
+                readonly property bool toLibrary: root.controller.backTarget === "library"
+                Layout.preferredWidth: Math.max(backWordMetrics.advanceWidth, libraryWordMetrics.advanceWidth) + backButton.leftPadding + backButton.rightPadding
+                                       + backButton.icon.width + backButton.spacing
+                Layout.preferredHeight: backButton.implicitHeight
+                TextMetrics { id: backWordMetrics; font: backButton.font; text: qsTr("Back") }
+                TextMetrics { id: libraryWordMetrics; font: backButton.font; text: qsTr("Library") }
+                Button {
+                    id: backButton
+                    objectName: "browseBackButton"
+                    anchors.fill: parent
+                    visible: root.controller.canBack
+                    text: backSlot.toLibrary ? qsTr("Library") : qsTr("Back")
+                    Accessible.name: backSlot.toLibrary ? qsTr("Back to Library") : qsTr("Back")
+                    icon.source: Theme.icon("arrow-left")
+                    flat: true
+                    onClicked: root.controller.back()
+                }
             }
             Label { text: qsTr("Browse"); font.family: Theme.displayFamily; font.pointSize: Theme.heading; font.weight: Font.DemiBold; Layout.rightMargin: Theme.spacing8 }
             ToolButton {
@@ -284,7 +300,7 @@ FocusScope {
                 id: moreFilters
                 objectName: "browseMoreFilters"
                 text: qsTr("Filters")
-                count: root.secondaryCount
+                count: root.secondaryCount > 0 ? root.secondaryCount : -1
                 icon.source: Theme.icon("sliders")
                 checkable: true
                 checked: filterPopup.opened
@@ -292,8 +308,8 @@ FocusScope {
             }
             Button {
                 objectName: "browseResetFilters"
-                visible: root.secondaryChanged
-                text: qsTr("Reset extra filters")
+                visible: root.secondaryCount > 0
+                text: qsTr("Clear filters")
                 flat: true
                 onClicked: root.resetSecondaryFilters()
             }
@@ -459,13 +475,14 @@ FocusScope {
                     statsText: {
                         const data = metadata || {}
                         const parts = []
-                        if (data.downloads !== null && data.downloads !== undefined) parts.push(qsTr("%1 downloads").arg(root.controller.displayCount(data.downloads)))
+                        const downloads = Theme.knownDownloads(data)
+                        if (downloads !== null) parts.push(qsTr("%1 downloads").arg(root.controller.displayCount(downloads)))
                         if (root.presentationMode === "grid" && data.likes !== null && data.likes !== undefined) parts.push(qsTr("%1 likes").arg(root.controller.displayCount(data.likes)))
                         return parts.join(", ")
                     }
                     catalogStats: {
                         const data = metadata || {}
-                        return [{icon: "download", value: data.downloads}]
+                        return [{icon: "download", value: Theme.knownDownloads(data)}]
                             .concat(root.presentationMode === "grid" ? [{icon: "heart", value: data.likes}] : [])
                             .filter(stat => stat.value !== null && stat.value !== undefined)
                             .map(stat => ({icon: stat.icon, text: root.compactCount(stat.value)}))

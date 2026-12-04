@@ -1,5 +1,6 @@
 #include "librarymediacontroller.h"
 #include "catalogcontroller.h"
+#include <QJsonDocument>
 #include <QMetaObject>
 #include <QTimer>
 #include <QUuid>
@@ -9,6 +10,28 @@
 namespace {
 constexpr qsizetype ConsumerLimit=128, QueueLimit=64, EntryLimit=128, FactLimit=512;
 constexpr qsizetype EntryByteLimit=8*1024*1024;
+constexpr qsizetype ExcerptLimit=600, TagLimit=8;
+// What the Library shows about the GameBanana page of an installed mod, from the cached summary only.
+LibraryMediaProjection project(const QVariantMap &summary){
+    auto images=summary.value("images").toStringList();
+    const auto thumbnail=summary.value("thumbnail").toString();if(images.isEmpty()&&!thumbnail.isEmpty())images.append(thumbnail);
+    QVariantMap catalog;
+    const auto put=[&](const char *name,const QString &value){if(!value.isEmpty())catalog.insert(QLatin1String(name),value);};
+    put("title",summary.value("title").toString().simplified());
+    put("hero",summary.value("hero").toString().simplified());
+    put("category",summary.value("category").toString().simplified());
+    auto excerpt=summary.value("description").toString().simplified();
+    if(excerpt.size()>ExcerptLimit)excerpt=excerpt.left(ExcerptLimit).trimmed()+QStringLiteral("…");
+    put("excerpt",excerpt);
+    QStringList tags;
+    for(const auto &tag:summary.value("tags").toStringList()){const auto t=tag.simplified();if(!t.isEmpty()&&!tags.contains(t)&&tags.size()<TagLimit)tags.append(t);}
+    if(!tags.isEmpty())catalog.insert("tags",tags);
+    for(const auto *name:{"updatedAt","addedAt","filesUpdatedAt"}){
+        const auto value=summary.value(QLatin1String(name));
+        if(value.isValid()&&!value.isNull()&&value.toLongLong()>0)catalog.insert(QLatin1String(name),value.toLongLong());
+    }
+    return LibraryMediaProjection{images,summary.contains("masked")?summary.value("masked").toBool():true,summary.value("authorId").toString(),catalog};
+}
 }
 
 LibraryMediaController::LibraryMediaController(CatalogController *catalog,QObject *parent)
@@ -105,8 +128,9 @@ void LibraryMediaController::updateSubmission(const Demand &d,const LibraryMedia
     for(const auto &row:std::as_const(affected))putEntry(row,media);
 }
 void LibraryMediaController::putEntry(const Demand &d,const LibraryMediaProjection &media){
-    if(media.images.isEmpty() && media.authorId.isEmpty()){removeEntry(d.identity);return;}
-    qsizetype bytes=media.authorId.toUtf8().size()+d.identity.toUtf8().size()+d.row.toUtf8().size()+d.submission.identity().toUtf8().size();
+    if(media.images.isEmpty() && media.authorId.isEmpty() && media.catalog.isEmpty()){removeEntry(d.identity);return;}
+    qsizetype bytes=media.authorId.toUtf8().size()+d.identity.toUtf8().size()+d.row.toUtf8().size()+d.submission.identity().toUtf8().size()
+        +QJsonDocument(QJsonObject::fromVariantMap(media.catalog)).toJson(QJsonDocument::Compact).size();
     for(const auto &url:media.images)bytes+=url.toUtf8().size();
     if(bytes>EntryByteLimit)return;
     auto existing=m_entries.find(d.identity);
@@ -223,11 +247,8 @@ void LibraryMediaController::receive(const QString &key,const QString &root,cons
         if(result.state=="unavailable"){
             facts.cacheHasMedia=false;m_facts.insert(work.demand.submission.identity(),facts);removeSubmission(work.demand.submission);
         }else if(result.state=="ready"||result.state=="partial"){
-            const auto summary=result.detail.value("summary").toMap();
-            auto images=summary.value("images").toStringList();
-            const auto thumbnail=summary.value("thumbnail").toString();if(images.isEmpty()&&!thumbnail.isEmpty())images.append(thumbnail);
-            const LibraryMediaProjection media{images,summary.contains("masked")?summary.value("masked").toBool():true,summary.value("authorId").toString()};
-            facts.cacheHasMedia=!images.isEmpty();m_facts.insert(work.demand.submission.identity(),facts);updateSubmission(work.demand,media);
+            const auto media=project(result.detail.value("summary").toMap());
+            facts.cacheHasMedia=!media.images.isEmpty();m_facts.insert(work.demand.submission.identity(),facts);updateSubmission(work.demand,media);
         }else m_facts.insert(work.demand.submission.identity(),facts);
     }else m_facts.insert(work.demand.submission.identity(),facts);
     schedule();
@@ -240,11 +261,9 @@ void LibraryMediaController::observe(const QString &root,const CatalogDecodedRes
         removeSubmission(result.submission);return;
     }
     if(result.phase!="succeeded"||result.kind!="detail"||(result.state!="ready"&&result.state!="partial"))return;
-    const auto summary=result.detail.value("summary").toMap();auto images=summary.value("images").toStringList();
-    const auto thumbnail=summary.value("thumbnail").toString();if(images.isEmpty()&&!thumbnail.isEmpty())images.append(thumbnail);
-    const LibraryMediaProjection media{images,summary.contains("masked")?summary.value("masked").toBool():true,summary.value("authorId").toString()};
+    const auto media=project(result.detail.value("summary").toMap());
     QList<Demand> affected;for(const auto &entry:std::as_const(m_entries))if(entry.demand.submission==result.submission)affected.append(entry.demand);
-    const auto factKey=result.submission.identity();if(m_facts.contains(factKey)){m_facts[factKey].cacheHasMedia=!images.isEmpty();m_facts[factKey].refreshWanted=result.refreshRecommended;}
+    const auto factKey=result.submission.identity();if(m_facts.contains(factKey)){m_facts[factKey].cacheHasMedia=!media.images.isEmpty();m_facts[factKey].refreshWanted=result.refreshRecommended;}
     for(const auto &d:std::as_const(affected))putEntry(d,media);
 }
 void LibraryMediaController::invalidate(const QString &root,const QString &session,const QString &submission){

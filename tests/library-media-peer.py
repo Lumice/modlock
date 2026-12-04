@@ -41,12 +41,12 @@ for line in sys.stdin:
                 result.update(requestKey=key, viewGeneration=r['viewGeneration'], inputDigest='c'*64,
                               operation=r['operation'], phase='running', progress=None, result=None, error=None)
                 if complete.exists():
-                    summary = dict(submission=submission, name='Gallery', description='', author='Fixture',
+                    summary = dict(submission=submission, name='Gallery Reloaded', description='First   line\nsecond line of the page', author='Fixture',
                         authorRemoteId=None, profileUrl='https://gamebanana.com/mods/' + submission['submissionId'],
                         category='Skins', hero='Ivy', isAudio=False, isMap=False, isNsfw=True,
                         visibilityKnown=True, isObsolete=False, hasFiles=False, downloadCount='0', likes='0',
-                        images=[complete.read_text()], thumbnailUrl=None, audioUrl=None, tags=[],
-                        remoteAddedAt=None, remoteUpdatedAt=None, filesUpdatedAt=None,
+                        images=[complete.read_text()], thumbnailUrl=None, audioUrl=None, tags=['HUD', ' HUD ', 'Ult'],
+                        remoteAddedAt=None, remoteUpdatedAt=1700000100, filesUpdatedAt=1700000200,
                         developmentState=None, completionPercentage=None, hydrated=False)
                     result.update(phase='succeeded', result=dict(state='partial', reason=None,
                         submission=submission, resource=dict(summary=summary, textFormat='plain'),

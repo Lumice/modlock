@@ -16,11 +16,22 @@ Rectangle {
     property bool importActive: false
     readonly property string bulkKey: JSON.stringify(bulkSummary)
     readonly property bool hasBulkResult: bulkSummary.changed !== undefined && bulkKey !== dismissedBulkKey && !importActive && checkMessage === ""
-    readonly property var healthReport: (library.health || {}).report || ({})
+    readonly property var liveHealthReport: (library.health || {}).report || ({})
+    // A fixes check replaces the model's report with a bare "running" state. Keep showing the last report until the
+    // new one arrives, so a banner that is up stays up and the rail never moves twice per check.
+    property var heldHealthReport: ({})
+    // One health signal both empties the report and marks the check running, so save it by handler, which runs
+    // after the model has its final state, not by a binding whose update order is unspecified.
+    Connections {
+        target: root.library
+        function onHealthChanged() { if (!root.library.healthChecking) root.heldHealthReport = (root.library.health || {}).report || ({}) }
+    }
+    readonly property var healthReport: root.library.healthChecking ? root.heldHealthReport : root.liveHealthReport
     readonly property var repairable: (healthReport.mods || []).filter(m => ["fixable", "partlyFixable", "originalFiles"].includes(m.status))
-    // Update/fix check results belong to the Library page, next to its Check button.
+    // Update/fix check results that need the player belong to the Library page. Routine "checking"
+    // progress is not shown here: it appears on the Check button so the layout never moves.
     property bool showChecks: true
-    readonly property string checkMessage: !showChecks ? "" : library.updatesError ? Theme.friendlyError(library.updatesError) : (library.health || {}).error ? qsTr("Couldn't check mods. Try again.") : library.updatesChecking || library.healthChecking ? qsTr("Checking updates and fixes…") : library.updatesOffline ? qsTr("Couldn't reach GameBanana; updates weren't checked.") : (healthReport.unavailableMods || []).length ? qsTr("Some mods couldn't be checked because their files are unavailable.") : repairable.length === 1 ? qsTr("1 mod has fixes for this patch") : repairable.length ? qsTr("%1 mods have fixes for this patch").arg(repairable.length) : ""
+    readonly property string checkMessage: !showChecks ? "" : library.updatesError ? Theme.friendlyError(library.updatesError) : (library.health || {}).error ? qsTr("Couldn't check mods. Try again.") : library.updatesOffline ? qsTr("Couldn't reach GameBanana; updates weren't checked.") : (healthReport.unavailableMods || []).length ? qsTr("Some mods couldn't be checked because their files are unavailable.") : repairable.length === 1 ? qsTr("1 mod has fixes for this patch") : repairable.length ? qsTr("%1 mods have fixes for this patch").arg(repairable.length) : ""
     property bool occupied: false
     signal installedRequested
     signal applyRequested

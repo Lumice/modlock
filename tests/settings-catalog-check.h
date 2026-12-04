@@ -48,3 +48,71 @@ static void checkSettingsCatalogResetGate(const QString &helper) {
     QTRY_VERIFY_WITH_TIMEOUT(!catalog.property("canClearCache").toBool(),5000);
     QVERIFY(!catalog.property("clearCacheReason").toString().isEmpty());
 }
+
+// "More by author" lists every type, which the type control cannot show. Clearing the author must not leave that state.
+static void checkAuthorClearRestoresListing() {
+    BackendClient client;
+    CatalogController catalog(&client);
+    // From Sounds, with works in progress off.
+    catalog.updateQuery({{"kind","sound"}});
+    QCOMPARE(catalog.queryState().value("kind").toString(), QString("sound"));
+    catalog.author("123");
+    QCOMPARE(catalog.queryState().value("kind").toString(), QString());
+    QVERIFY(catalog.queryState().value("includeWips").toBool());
+    catalog.updateQuery({{"authorRemoteId",""}});
+    QCOMPARE(catalog.queryState().value("kind").toString(), QString("sound"));
+    QVERIFY(!catalog.queryState().value("includeWips").toBool());
+    QVERIFY(catalog.queryState().value("authorRemoteId").toString().isEmpty());
+    // From Mods with works in progress already on: that state comes back too.
+    catalog.updateQuery({{"kind","mod"},{"includeWips",true}});
+    catalog.author("456");
+    catalog.updateQuery({{"authorRemoteId",""}});
+    QCOMPARE(catalog.queryState().value("kind").toString(), QString("mod"));
+    QVERIFY(catalog.queryState().value("includeWips").toBool());
+    // A type the player picks while the author filter is on is kept.
+    catalog.updateQuery({{"kind","sound"},{"includeWips",false}});
+    catalog.author("789");
+    catalog.updateQuery({{"kind","mod"}});
+    catalog.updateQuery({{"authorRemoteId",""}});
+    QCOMPARE(catalog.queryState().value("kind").toString(), QString("mod"));
+    QVERIFY2(!catalog.queryState().value("includeWips").toBool(), "works in progress stayed on after clearing the author");
+    // From the default listing, clearing returns to Mods without works in progress.
+    CatalogController fresh(&client);
+    fresh.author("123");
+    fresh.updateQuery({{"authorRemoteId",""}});
+    QCOMPARE(fresh.queryState().value("kind").toString(), QString("mod"));
+    QVERIFY(!fresh.queryState().value("includeWips").toBool());
+}
+
+// Back leaves Browse only from a mod page opened in the Library, and picking a destination from the rail ends that trip.
+static void checkBackFromLibraryTrip() {
+    BackendClient client;
+    CatalogController catalog(&client);
+    const QVariantMap page{{"provider","gamebanana"},{"submissionType","mod"},{"submissionId","42"}};
+    int returned = 0;
+    QObject::connect(&catalog, &CatalogController::returnToLibrary, [&] { ++returned; });
+    // The top Browse listing has no Back.
+    QVERIFY(!catalog.canBack());
+    QVERIFY(catalog.backTarget().isEmpty());
+    // A mod page opened from the Library: Back names the Library and leaves for it.
+    catalog.openSubmission(page, true);
+    QVERIFY(catalog.canBack());
+    QCOMPARE(catalog.backTarget(), QString("library"));
+    catalog.back();
+    QCOMPARE(returned, 1);
+    // Picking Browse in the rail instead ends the trip: the listing shows no Back and Back does not leave Browse.
+    catalog.openSubmission(page, true);
+    catalog.clearLibraryReturn();
+    catalog.browse();
+    QVERIFY2(!catalog.canBack(), "Back stayed on the top Browse listing after a rail pick");
+    QVERIFY(catalog.backTarget().isEmpty());
+    catalog.back();
+    QCOMPARE(returned, 1);
+    // A sub-level inside Browse has Back, with no other page named.
+    catalog.openSubmission(page, false);
+    QVERIFY(catalog.canBack());
+    QVERIFY(catalog.backTarget().isEmpty());
+    catalog.back();
+    QVERIFY(!catalog.canBack());
+    QCOMPARE(returned, 1);
+}

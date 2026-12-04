@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtQuick.Layouts
 import Deadlock.Native
+import "UpdateText.js" as UpdateText
 
 Pane {
     id: root
@@ -148,7 +149,6 @@ Pane {
             spacing: Theme.spacing12
             RowLayout {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
                 spacing: Theme.spacing12
                 Label { text: qsTr("Library"); font.family: Theme.displayFamily; font.pointSize: Theme.heading; font.weight: Font.DemiBold }
                 Label {
@@ -160,7 +160,8 @@ Pane {
                           + (root.library.count !== root.library.totalCount ? qsTr(" · %1 shown").arg(root.library.count) : "")
                     textFormat: Text.PlainText
                     color: Theme.secondary
-                    Layout.minimumWidth: 0
+                    // The count stays readable; the check status beside the buttons gives way first.
+                    Layout.minimumWidth: Math.min(implicitWidth, 96)
                     elide: Text.ElideRight
                 }
                 Label {
@@ -191,16 +192,10 @@ Pane {
                 library: root.library
                 onReviewRequested: root.applyRequested()
             }
-            Button {
-                objectName: "checkUpdatesButton"
-                visible: root.library.nativeMode
-                flat: true
-                icon.source: Theme.icon("refresh")
-                text: qsTr("Check for updates")
-                enabled: !root.library.busy && !root.library.loading && !root.library.healthChecking && !root.library.updatesChecking && root.library.activeProfileId === root.library.viewedProfileId
-                ToolTip.visible: hovered && root.library.activeProfileId !== root.library.viewedProfileId
-                ToolTip.text: qsTr("Switch to the active profile to check updates and fixes together.")
-                onClicked: { root.library.checkForUpdates(); root.library.checkModHealth() }
+            UpdateCheckControls {
+                objectName: "updateCheckControls"
+                library: root.library
+                compact: root.width < 840
             }
             Button {
                 objectName: "fixModsButton"
@@ -489,6 +484,8 @@ Pane {
                 KeyNavigation.tab: updateAllButton.visible && updateAllButton.enabled ? updateAllButton : listViewButton
                 checkable: true
                 text: qsTr("Updates")
+                // Only once a check has found something; no number while the state is unknown or none.
+                count: UpdateText.chipCount(root.library.lastUpdateCheck, root.library.updateCount)
                 checked: root.library.updatesOnly
                 onToggled: root.library.updatesOnly = checked
             }

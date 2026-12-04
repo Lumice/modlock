@@ -70,8 +70,8 @@ qt_add_qml_module(modlock
         qml/HeroData.js qml/HeroGrid.qml qml/CatalogFilters.qml qml/CatalogLinks.qml qml/CatalogResource.qml qml/CatalogStatus.qml
         qml/LibraryPage.qml
         qml/LibrarySidebar.qml
-        qml/LibraryView.qml
-        qml/ModRow.qml qml/CatalogRow.qml qml/MediaCard.qml qml/ReadableSwitch.qml qml/StatusPill.qml qml/FilterChip.qml qml/SegmentedControl.qml qml/Disclosure.qml qml/SettingRow.qml qml/Callout.qml qml/DecoPlayPlaque.qml qml/SectionHeading.qml qml/HealthText.js qml/InstalledModsDialog.qml qml/GroupImportDialog.qml qml/TweaksPage.qml qml/CrosshairPanel.qml qml/AutoexecPanel.qml qml/BisectPanel.qml qml/BisectSetupDialog.qml qml/AutoexecCommands.js qml/ConfigReviewDialog.qml qml/SettingsPage.qml
+        qml/LibraryView.qml qml/UpdateCheckControls.qml
+        qml/ModRow.qml qml/CatalogRow.qml qml/MediaCard.qml qml/ReadableSwitch.qml qml/StatusPill.qml qml/FilterChip.qml qml/SegmentedControl.qml qml/Disclosure.qml qml/SettingRow.qml qml/Callout.qml qml/DecoPlayPlaque.qml qml/SectionHeading.qml qml/HealthText.js qml/UpdateText.js qml/InstalledModsDialog.qml qml/GroupImportDialog.qml qml/TweaksPage.qml qml/CrosshairPanel.qml qml/AutoexecPanel.qml qml/BisectPanel.qml qml/BisectSetupDialog.qml qml/AutoexecCommands.js qml/ConfigReviewDialog.qml qml/SettingsPage.qml
         qml/MediaResultView.qml qml/MediaViewState.qml
         qml/ModPreview.qml qml/MediaViewer.qml qml/ViewerSession.qml qml/SoundPreview.qml
         qml/ModDetails.qml qml/ModRemovalDialog.qml

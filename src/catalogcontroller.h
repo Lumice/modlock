@@ -44,6 +44,7 @@ class CatalogController final : public QObject {
     Q_PROPERTY(int page READ page NOTIFY changed)
     Q_PROPERTY(bool hasNext READ hasNext NOTIFY changed)
     Q_PROPERTY(bool canBack READ canBack NOTIFY changed)
+    Q_PROPERTY(QString backTarget READ backTarget NOTIFY changed)
     Q_PROPERTY(QString selectedIdentity READ selectedIdentity NOTIFY changed)
     Q_PROPERTY(QString focusKey READ focusKey NOTIFY changed)
     Q_PROPERTY(qreal scrollPosition READ scrollPosition NOTIFY changed)
@@ -105,6 +106,8 @@ public:
     int page() const {return m_context.page;}
     bool hasNext() const;
     bool canBack() const {return !m_history.isEmpty()||m_returnLibrary;}
+    // "library" when Back leaves Browse for the Library; empty when it stays inside Browse.
+    QString backTarget() const {return m_returnLibrary&&m_history.size()<=m_libraryReturnDepth?QStringLiteral("library"):QString();}
     QString selectedIdentity() const {return m_context.selected;}
     QString focusKey() const {return m_context.focus;}
     qreal scrollPosition() const {return m_context.scroll;}
@@ -123,6 +126,8 @@ public:
     void resumeAfterRetirement();
     void setActive(bool);
     Q_INVOKABLE void browse();
+    // Picking a destination from the navigation rail ends the "return to Library" trip a mod page started.
+    Q_INVOKABLE void clearLibraryReturn();
     int libraryActionRevision() const { return m_libraryActionRevision; }
     Q_INVOKABLE QVariantMap libraryAction(const QVariantMap &submission) const;
     Q_INVOKABLE bool runLibraryAction(const QVariantMap &submission);
@@ -156,7 +161,9 @@ signals:
     void libraryMediaInvalidated(const QString &root, const QString &session, const QString &submission);
 private:
     int m_libraryActionRevision = 0;
-    struct Context {QString route="browse",collection,selected,focus="search";SubmissionKey submission;CatalogQuery query;int page=0; qreal scroll=0; bool advanced=false;};
+    // What the listing looked like before "More by author" widened it to every type, so clearing the author can go back.
+    struct AuthorReturn {QString type;bool includeWips=false;std::optional<bool> map,audio;};
+    struct Context {QString route="browse",collection,selected,focus="search";SubmissionKey submission;CatalogQuery query;int page=0; qreal scroll=0; bool advanced=false;std::optional<AuthorReturn> authorReturn;};
     struct Receipt {qint64 nextPoll=0,fastUntil=0;CatalogRequestIdentity identity;QString digest,preferenceFloor,mediaKey,homeSlot;quint64 homeEpoch=0;bool homeNsfw=true;bool admitted=false,sent=false,obsolete=false,cancelled=false,terminal=false,released=false,reconcile=false,userCancelled=false,mediaReported=false,mediaInvalidated=false;bool isHome() const { return !homeSlot.isEmpty(); }};
     struct DelayedControl {BackendClient::Call call;QString key;};
     void pulse();

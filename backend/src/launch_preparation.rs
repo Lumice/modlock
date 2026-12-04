@@ -198,8 +198,9 @@ fn unchanged(observation: &Observation, profile: &str, mode: PreparationMode) ->
     let performance_current=if let Some(text)=doc["applied"]["gameinfo"].as_str() {
         crate::performance::overlay(text,if mode==PreparationMode::Vanilla {""}else{doc["performancePreset"].as_str().unwrap_or("")})?==text
     }else{false};
+    let search_paths_current=doc["applied"]["gameinfo"].as_str().map(crate::gameinfo::search_paths_current).transpose()?.unwrap_or(false);
     // Exact intent (including every source binding), not just its semantic hash.
-    Ok(doc["applied"]["mountedSubset"].is_null() && (mode==PreparationMode::Vanilla || doc["applied"]["manifest"]["repairs"]==observation.apply.repair_receipt()) && performance_current && (mode != PreparationMode::Vanilla || doc["applied"]["manifest"]["version"] == 3)
+    Ok(search_paths_current && doc["applied"]["mountedSubset"].is_null() && (mode==PreparationMode::Vanilla || doc["applied"]["manifest"]["repairs"]==observation.apply.repair_receipt()) && performance_current && (mode != PreparationMode::Vanilla || doc["applied"]["manifest"]["version"] == 3)
         && doc["activeProfileId"] == profile && !doc["applied"].is_null()
         && deployment_intent::applied_intent(&doc["applied"])? == Some(desired))
 }

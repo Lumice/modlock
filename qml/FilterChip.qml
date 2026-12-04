@@ -25,12 +25,13 @@ T.Button {
             icon: control.icon
             text: control.text
             font: control.font
+            spacing: control.spacing
             color: control.checked ? Theme.text : Theme.secondary
         }
         Text {
             visible: control.count >= 0
             text: control.count
-            color: Theme.warning
+            color: Theme.secondary
             font.family: control.font.family
             font.pointSize: control.font.pointSize
             font.weight: Font.DemiBold

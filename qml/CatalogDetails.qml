@@ -149,7 +149,13 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spacing8
-            Button { id: back; text: qsTr("Back"); flat: true; icon.source: Theme.icon("arrow-left"); enabled: root.controller.canBack; onClicked: root.controller.back() }
+            Button {
+                id: back
+                objectName: "detailsBackButton"
+                text: root.controller.backTarget === "library" ? qsTr("Library") : qsTr("Back")
+                Accessible.name: root.controller.backTarget === "library" ? qsTr("Back to Library") : qsTr("Back")
+                flat: true; icon.source: Theme.icon("arrow-left"); enabled: root.controller.canBack; onClicked: root.controller.back()
+            }
             Item { Layout.fillWidth: true }
             ToolButton {
                 text: qsTr("Refresh"); icon.source: Theme.icon("refresh"); display: AbstractButton.IconOnly
@@ -304,7 +310,7 @@ FocusScope {
                     spacing: Theme.spacing16
                     Repeater {
                         model: [root.summary.author || "",
-                            root.summary.downloads !== undefined && root.summary.downloads !== null ? qsTr("%1 downloads").arg(root.controller.displayCount(root.summary.downloads)) : "",
+                            Theme.knownDownloads(root.summary) !== null ? qsTr("%1 downloads").arg(root.controller.displayCount(root.summary.downloads)) : "",
                             root.summary.likes !== undefined && root.summary.likes !== null ? qsTr("%1 likes").arg(root.controller.displayCount(root.summary.likes)) : "",
                             root.summary.updatedAt ? qsTr("Updated %1").arg(root.relativeDate(root.summary.updatedAt)) : "",
                             root.summary.completionPercentage !== null && root.summary.completionPercentage !== undefined ? qsTr("%1% complete").arg(root.summary.completionPercentage) : ""].filter(Boolean)

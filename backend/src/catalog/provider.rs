@@ -310,6 +310,18 @@ impl Provider {
             }
             let mut out = Vec::new();
             for (key, r) in keys.iter().zip(entries) {
+                // The legacy API can answer an all-null row for a listed, public
+                // submission (seen for brand-new mods). It carries no metadata, so
+                // it neither enriches nor invalidates the rest of the batch; the
+                // record stays a summary. It is hydrated again by the next full
+                // crawl, by a later change to the mod, or when its page is opened.
+                // A batch of only such rows is accepted on purpose: it can be the
+                // last single-key remainder, and rejecting it would bring back the
+                // stuck refresh.
+                if r.is_array() && r.len() == 8 && r.members().all(JsonValue::is_null) {
+                    out.push(JsonValue::Null);
+                    continue;
+                }
                 let field = |i: usize, name: &str| -> &JsonValue {
                     if r.is_array() {
                         &r[i]

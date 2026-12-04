@@ -55,6 +55,13 @@ QtObject {
     readonly property int motionFast: Tokens.fast
     readonly property int motionNormal: Tokens.normal
     readonly property int motionPanel: Tokens.panel
+    // GameBanana's list pages carry no download count, so a summary that was
+    // never hydrated from the mod's own data reports 0. Treat that as unknown.
+    function knownDownloads(data) {
+        if (!data || data.downloads === undefined || data.downloads === null) return null
+        if (data.hydrated === false && Number(data.downloads) === 0) return null
+        return data.downloads
+    }
     // Placeholder values that say nothing ("General", "Uncategorized", "Unknown") are hidden.
     function meaningful(value) {
         const v = (value || "").toString().trim()
@@ -66,6 +73,7 @@ QtObject {
         const v = (value || "").toString()
         if (v === "externalGameinfoChange") return qsTr("Deadlock’s files changed. Review your setup.")
         if (v === "gameBuildChanged") return qsTr("Deadlock updated. Check your mods for fixes.")
+        if (v === "searchPathsOutdated") return qsTr("Deadlock needs a new mod setup since its update. Apply again before playing.")
         if (v === "performanceOutdated") return qsTr("Your game has a different version of these performance settings. To remove them, close Deadlock, choose this preset again and apply it, then choose None and apply again.")
         if (/^[a-z]+(?:[A-Z][a-zA-Z0-9]*)+$/.test(v)) return qsTr("This change couldn’t be completed. Review your setup and try again.")
         const m = /^([a-z][A-Za-z]+): ([\s\S]*)$/.exec(v)

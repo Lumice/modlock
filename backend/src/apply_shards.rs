@@ -313,6 +313,51 @@ fn membership(path: &Path, expected: &HashSet<String>) -> Result<(),NativeError>
     if !remaining.is_empty() {return Err(external());}
     Ok(())
 }
+/// Deadlock builds 27071638 and later used the first Game mount as their write
+/// path when gameinfo had no Mod/Write line, so a modded launch could leave
+/// its console.log and rpt/ crash-report folder inside a mounted generation
+/// folder. Neither is game content. Verification admits exactly these names
+/// (a regular file and a tree of plain folders and files); deletion stays
+/// strict, so they and their folder are kept.
+const GAME_OUTPUT_FILE:&str="console.log";
+const GAME_OUTPUT_DIR:&str="rpt";
+fn membership_with_game_output(path:&Path,expected:&HashSet<String>)->Result<(),NativeError>{
+    let mut remaining=expected.clone();
+    ordinary_directory(path)?;
+    for e in fs::read_dir(path)? {
+        let e=e?;
+        let name=e.file_name().into_string().map_err(|_|external())?;
+        if remaining.remove(&name) {paths::reject_symlinks(&e.path())?;continue;}
+        let m=fs::symlink_metadata(e.path())?;
+        if name==GAME_OUTPUT_FILE && m.file_type().is_file() {continue;}
+        if name==GAME_OUTPUT_DIR && m.file_type().is_dir() && plain_tree(&e.path(),0)? {continue;}
+        return Err(external());
+    }
+    if !remaining.is_empty() {return Err(external());}
+    Ok(())
+}
+/// Whether any present folder of a generation holds a game output name that
+/// the manifest does not list. Used only to keep or copy, never to delete.
+fn game_output_present(c:&Path,a:&JsonValue)->Result<bool,NativeError>{
+    let view=generation::decode(&a["manifest"])?;let dir=generation_dir(c,a)?;
+    for d in &view.directories {
+        let path=dir.join(&d.relative_path);
+        if !path_exists(&path)? {continue;}
+        for name in [GAME_OUTPUT_FILE,GAME_OUTPUT_DIR] {
+            if !d.children.iter().any(|n|n==name) && fs::symlink_metadata(path.join(name)).is_ok() {return Ok(true);}
+        }
+    }
+    Ok(false)
+}
+fn plain_tree(path:&Path,depth:usize)->Result<bool,NativeError>{
+    if depth>8 {return Ok(false);}
+    for (count,e) in fs::read_dir(path)?.enumerate() {
+        if count>4096 {return Ok(false);}
+        let e=e?;let t=fs::symlink_metadata(e.path())?.file_type();
+        if t.is_dir() {if !plain_tree(&e.path(),depth+1)? {return Ok(false);}} else if !t.is_file() {return Ok(false);}
+    }
+    Ok(true)
+}
 /// Reconcile only device/fsid ownership under the caller's held game lock.
 /// This temporary view grants no new evidence to the persisted checkpoint.
 pub(super) fn verify_checkpoint_locked(c: &Path, root: &Path, a: &JsonValue, fast: bool, guard: &GameLock) -> Result<(),NativeError> {
@@ -368,8 +413,11 @@ fn verify_checkpoint_strict(c: &Path, root: &Path, a: &JsonValue, fast: bool) ->
     for d in &view.directories {
         let path=dir.join(&d.relative_path);
         let id=if d.relative_path.is_empty(){&a["directoryIdentity"]}else{&a["shardIdentities"][&d.relative_path]};
-        if identity(&ordinary_directory(&path)?)!=*id {return Err(external());}
-        membership(&path,&d.children.iter().cloned().collect())?;
+        // The exact child set and every file's own identity prove the
+        // contents. A folder's timestamps change when game output is added or
+        // removed, so only its ownership is compared.
+        if !generation::same_owner(&ordinary_directory(&path)?,id) {return Err(external());}
+        membership_with_game_output(&path,&d.children.iter().cloned().collect())?;
     }
     for file in &view.files {
         let path=dir.join(&file.name);
@@ -572,6 +620,8 @@ fn retired_plan_mode(store: &Store, c: &Path, doc: &JsonValue,strong:bool, autho
         let id=string(a,"generation")?;
         if a["generation"]==doc["applied"]["generation"] || a["generation"]==doc["previous"]["applied"]["generation"] || !seen.insert(id) {return Err(recovery());}
         if a["manifest"]["version"]==3 {
+            // Deletion never admits game output; keep the whole generation.
+            if game_output_present(c,a)? {continue;}
             remove.extend(partial_tree_mode(store,c,a,&checkpoint_records(a)?,true,strong, authority)?.remove);
         } else {
             // Historical gen1 has no durable directory birth identity. Preserve
@@ -713,6 +763,11 @@ fn reusable_files(c:&Path,before:&JsonValue, authority: Option<&GameLock>)->Resu
     if applied.is_null() || applied["manifest"]["version"]!=3 {return Ok(Vec::new());}
     let reconciled=checkpoint_view(c,applied,authority)?.0;let applied=&reconciled;
     let view=generation::decode(&applied["manifest"])?;let root=generation_dir(c,applied)?;
+    // Reuse rechecks recorded folder identities; copy when they changed.
+    for d in &view.directories {
+        let recorded=if d.relative_path.is_empty(){&applied["directoryIdentity"]}else{&applied["shardIdentities"][&d.relative_path]};
+        if identity(&ordinary_directory(&root.join(&d.relative_path))?)!=*recorded {return Ok(Vec::new());}
+    }
     let root_children:HashSet<String>=view.directories[0].children.iter().cloned().collect();
     let mut result=Vec::new();
     for file in view.files {

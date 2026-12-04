@@ -46,6 +46,9 @@ FocusScope {
     function tweaksTab(index) { showTweaks(); if (screen.item && screen.item.tab !== undefined) screen.item.tab = index }
     function activateCatalog() { destination = "catalog"; catalog.active = true }
     function showSkins(hero) { showBrowse(); catalog.updateQuery({kind: "mod", categories: ["Skins"], heroes: hero ? [hero] : [], search: "", excludeFilters: false}) }
+    // Picking a destination from the rail ends a trip that started from a Library mod, so Back never
+    // leads somewhere the player did not come from.
+    function pickDestination(show) { catalog.clearLibraryReturn(); show() }
     function showBrowse() { catalog.browse(); activateCatalog() }
     function showBrowseSort(sort) {
         showBrowse()
@@ -263,7 +266,7 @@ FocusScope {
                         checked: root.destination === "home"
                         ButtonGroup.group: navigationButtons
                         KeyNavigation.down: libraryTab
-                        onClicked: root.showHome()
+                        onClicked: root.pickDestination(root.showHome)
                     }
                     NavigationTab {
                         id: libraryTab
@@ -275,7 +278,7 @@ FocusScope {
                         KeyNavigation.up: homeTab
                         KeyNavigation.down: browseTab
                         Accessible.description: qsTr("Your mods in the viewed profile")
-                        onClicked: if (!root.viewerOpen) root.showLibrary()
+                        onClicked: if (!root.viewerOpen) root.pickDestination(root.showLibrary)
                     }
                     NavigationTab {
                         id: browseTab
@@ -287,7 +290,7 @@ FocusScope {
                         KeyNavigation.up: libraryTab
                         KeyNavigation.down: downloadsTab
                         Accessible.description: qsTr("Find mods on GameBanana")
-                        onClicked: if (!root.viewerOpen) root.showBrowse()
+                        onClicked: if (!root.viewerOpen) root.pickDestination(root.showBrowse)
                     }
                     NavigationTab {
                         id: downloadsTab
@@ -302,7 +305,7 @@ FocusScope {
                         KeyNavigation.up: browseTab
                         KeyNavigation.down: tweaksTab
                         Accessible.description: qsTr("Download progress and history")
-                        onClicked: root.showDownloads()
+                        onClicked: root.pickDestination(root.showDownloads)
                     }
                     NavigationTab {
                         id: tweaksTab
@@ -315,7 +318,7 @@ FocusScope {
                         KeyNavigation.up: downloadsTab
                         KeyNavigation.down: settingsTab
                         Accessible.description: qsTr("Performance configs and other game settings")
-                        onClicked: if (!root.viewerOpen) root.showTweaks()
+                        onClicked: if (!root.viewerOpen) root.pickDestination(root.showTweaks)
                     }
                 }
                 Item { Layout.fillHeight: true }
@@ -328,7 +331,7 @@ FocusScope {
                     ButtonGroup.group: navigationButtons
                     KeyNavigation.up: tweaksTab
                     Accessible.description: qsTr("Game folder, library, fonts and app info")
-                    onClicked: if (!root.viewerOpen) root.showSettings()
+                    onClicked: if (!root.viewerOpen) root.pickDestination(root.showSettings)
                 }
             }
         }

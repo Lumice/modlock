@@ -13,6 +13,9 @@ struct LibraryMediaProjection {
     QStringList images;
     bool masked = true;
     QString authorId;
+    // Display-only facts from the cached catalog page (title, hero, category, tags, excerpt, dates).
+    // Never written back to the library record.
+    QVariantMap catalog;
     bool operator==(const LibraryMediaProjection &) const = default;
 };
 
