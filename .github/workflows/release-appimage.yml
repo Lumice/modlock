@@ -1,0 +1,71 @@
+# Build a public release AppImage and its matching source archive from a tag,
+# then attach them to a draft GitHub release for review before publishing.
+name: Release AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public release tag, for example v0.1.1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      TAG: ${{ inputs.tag }}
+      REPO_URL: https://github.com/${{ github.repository }}.git
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Allow user namespaces for the Bubblewrap runtime build
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build on openSUSE Tumbleweed
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --privileged \
+            -e TAG -e REPO_URL -e BUILD_JOBS=4 \
+            -v "$RUNNER_TEMP/out:/out" \
+            registry.opensuse.org/opensuse/tumbleweed:latest \
+            bash -euo pipefail -c '
+              zypper --non-interactive --gpg-auto-import-keys refresh
+              zypper --non-interactive install --no-recommends \
+                git python3 curl rpm cpio binutils tar gzip bzip2 xz zstd squashfs \
+                bubblewrap file findutils which shadow \
+                gcc-c++ cmake ninja rust cargo sqlite3-devel zlib-ng-compat-devel \
+                qt6-base-common-devel qt6-declarative-tools \
+                qt6-core-devel qt6-gui-devel qt6-gui-private-devel qt6-network-devel \
+                qt6-qml-devel qt6-quick-devel qt6-multimedia-devel \
+                qt6-declarative-imports qt6-imageformats qt6-network-tls qt6-wayland \
+                layer-shell-qt6
+              cat /etc/os-release
+              useradd -m builder
+              chown builder /out
+              su builder -c "
+                set -euo pipefail
+                cd ~
+                git clone --quiet --depth 1 --branch \"\$TAG\" \"\$REPO_URL\" modlock
+                mkdir srpm-cache
+                modlock/tools/build-appimage.sh --release \"\$REPO_URL\" \"\$TAG\" srpm-cache build
+                cp build/release/* /out/
+              "
+            '
+          ls -l "$RUNNER_TEMP/out"
+
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          sha256sum --check *.sha256
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Modlock $TAG" --notes "Draft built by GitHub Actions. Review before publishing." \
+            Modlock-*
