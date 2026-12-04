@@ -37,8 +37,10 @@ jobs:
             registry.opensuse.org/opensuse/tumbleweed:latest \
             bash -euo pipefail -c '
               zypper --non-interactive --gpg-auto-import-keys refresh
-              zypper --non-interactive install --no-recommends \
-                git python3 curl rpm cpio binutils tar gzip bzip2 xz zstd squashfs \
+              # The license packages and full curl match the tested desktop builder.
+              zypper --non-interactive install --no-recommends --force-resolution \
+                curl libcurl4 sqlite3 util-linux dbus-1 fontconfig e2fsprogs cyrus-sasl \
+                git python3 rpm cpio binutils tar gzip bzip2 xz zstd squashfs \
                 bubblewrap file findutils which shadow \
                 gcc-c++ cmake ninja rust cargo sqlite3-devel zlib-ng-compat-devel \
                 qt6-base-common-devel qt6-declarative-tools \
